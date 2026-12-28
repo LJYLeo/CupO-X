@@ -222,6 +222,45 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _supportsPgsDecoder = true;
   SubtitleRenderMode _subtitleRenderMode = SubtitleRenderMode.flutterOverlay;
   String? _activeSubtitleTrackId;
+  String? _secondarySubtitleId;
+  int _subtitleChoice = 0;
+
+  void _clearBilingual() {
+    _subtitleChoice++;
+    if (_secondarySubtitleId == null) return;
+    _secondarySubtitleId = null;
+    final platform = _player?.platform;
+    if (platform is NativePlayer) {
+      unawaited(_setMpvProperty(platform, 'secondary-sid', 'no'));
+    }
+  }
+
+  Future<void> _selectBilingual(SubtitleTrack english, String chinese) async {
+    final platform = _player?.platform;
+    if (platform is! NativePlayer || _isNativeEdrActive) return;
+    _clearBilingual();
+    final choice = _subtitleChoice;
+    bool current() => mounted && !_isDisposing && choice == _subtitleChoice &&
+        platform == _player?.platform;
+    _userDisabledSubtitles = false;
+    _userPreferredSubtitleKey = _subtitlePreferenceKey(english);
+    _autoSelectedSubOpenToken = _openMediaToken;
+    _secondarySubtitleId = chinese;
+    try {
+      await _applySelectedSubtitleTrack(english, userInitiated: true);
+      if (!current()) return;
+      await platform.setProperty('secondary-sid', chinese);
+      if (!current()) return;
+      final selected = await platform.getProperty('secondary-sid');
+      if (!current()) return;
+      if (selected != chinese) throw StateError('secondary-sid');
+      _showHudHint('双语字幕 · 英文 / 中文');
+    } catch (_) {
+      if (!current()) return;
+      _clearBilingual();
+      _showHudHint('双语字幕加载失败，请选择单条字幕');
+    }
+  }
   bool _userDisabledSubtitles = false;
   String? _userPreferredSubtitleKey;
   int _openMediaToken = 0;
@@ -782,6 +821,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _selectSubtitleTrackByUser(SubtitleTrack track) {
+    _clearBilingual();
     _userDisabledSubtitles = false;
     _userPreferredSubtitleKey = _subtitlePreferenceKey(track);
     _autoSelectedSubOpenToken = _openMediaToken;
@@ -794,6 +834,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _disableSubtitlesByUser() {
+    _clearBilingual();
     _userDisabledSubtitles = true;
     _userPreferredSubtitleKey = null;
     _activeSubtitleTrackId = null;
@@ -857,6 +898,7 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     if (token != null) _externalSubtitleProxyTokens.add(token);
     _externalSubtitleTitlesForOpen.add(title.toLowerCase());
+    _clearBilingual();
     _userDisabledSubtitles = false;
     _autoSelectedSubOpenToken = _openMediaToken;
     _hasExternalTracksEvaluatedForOpen = true;
@@ -946,6 +988,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _resetSubtitleStateForOpen() {
+    _clearBilingual();
     _openMediaToken++;
     _attachedExternalSubUrlsForOpen.clear();
     _externalSubtitleTitlesForOpen.clear();
@@ -2699,6 +2742,7 @@ class _PlayerPageState extends State<PlayerPage> {
     await _releaseActiveProxy();
     await _releaseExternalSubtitleProxies();
     _externalSubtitles = const [];
+    _clearBilingual();
     _userDisabledSubtitles = false;
     _userPreferredSubtitleKey = null;
     _activeSubtitleTrackId = null;
@@ -3911,6 +3955,11 @@ class _PlayerPageState extends State<PlayerPage> {
     final player = _player;
     final audioTracks = _audioTracks;
     final subTracks = _subtitleTracks;
+    final pair = player?.platform is NativePlayer && !_isNativeEdrActive
+        ? SubtitleSupport.bilingualPair(subTracks.map(_describeSubtitleTrack))
+        : null;
+    final dual = pair != null && _secondarySubtitleId == pair.chinese &&
+        _activeSubtitleTrackId == pair.english;
     final activeAudio = player?.state.track.audio;
     final activeSub = player?.state.track.subtitle;
     final effectiveSubId =
@@ -4107,14 +4156,31 @@ class _PlayerPageState extends State<PlayerPage> {
                                 Navigator.of(ctx).pop();
                               },
                             ),
+                            if (pair != null)
+                              CupoFocusPill(
+                                label: '双语',
+                                selected: dual,
+                                autofocus: dual && audioTracks.isEmpty,
+                                fontSize: 12.5,
+                                borderRadius: 10,
+                                backgroundColor: CupoColors.surfaceElevated,
+                                onSelect: () {
+                                  if (_isDisposing || !mounted) return;
+                                  if (!dual) {
+                                    final english = subTracks.firstWhere((t) => t.id == pair.english);
+                                    unawaited(_selectBilingual(english, pair.chinese));
+                                  }
+                                  Navigator.of(ctx).pop();
+                                },
+                              ),
                             for (final track in subTracks)
                               CupoFocusPill(
                                 label: _formatSubtitleTrackLabel(track),
-                                selected: !_userDisabledSubtitles &&
+                                selected: !dual && !_userDisabledSubtitles &&
                                     effectiveSubId == track.id,
                                 autofocus: !_isNativeEdrActive &&
                                     audioTracks.isEmpty &&
-                                    !_userDisabledSubtitles &&
+                                    !dual && !_userDisabledSubtitles &&
                                     effectiveSubId == track.id,
                                 fontSize: 12.5,
                                 borderRadius: 10,

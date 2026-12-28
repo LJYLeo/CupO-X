@@ -92,6 +92,39 @@ class ShareSubtitleCandidate {
 /// capability detection, Chinese-first track selection, cloud sibling matching,
 /// and external payload normalization.
 abstract final class SubtitleSupport {
+  /// Pair full dialogue tracks by mpv ID, never by their menu position.
+  static ({String english, String chinese})? bilingualPair(
+    Iterable<SubtitleTrackDescriptor> tracks,
+  ) {
+    String? en, zh;
+    var enScore = -100, zhScore = -100;
+    for (final t in tracks) {
+      if ((int.tryParse(t.id) ?? 0) <= 0 ||
+          isBitmapSubtitle(codec: t.codec, decoder: t.decoder,
+              isImage: t.isImage, title: t.title, sourceUrl: t.sourceUrl)) {
+        continue;
+      }
+      final title = t.title.toLowerCase();
+      if (RegExp(r'forced|signs only|commentary|强制|強制|仅标识|解说').hasMatch(title)) continue;
+      var tag = canonicalLanguageTag(language: t.language, title: t.title);
+      if (tag.isEmpty) tag = canonicalLanguageTag(title: t.title);
+      var score = t.isDefault ? 1 : 0;
+      if (RegExp(r'\b(sdh|cc|hi)\b|hearing impaired|听障').hasMatch(title)) score -= 5;
+      if (tag == 'en' && score > enScore) {
+        en = t.id;
+        enScore = score;
+      } else if (tag.startsWith('zh')) {
+        score += tag == 'zh-Hans' ? 20 : tag == 'zh' ? 10 : 0;
+        if (score > zhScore) {
+          zh = t.id;
+          zhScore = score;
+        }
+      }
+    }
+    if (en == null || zh == null || en == zh) return null;
+    return (english: en, chinese: zh);
+  }
+
   static final RegExp _subtitleExtRegex = RegExp(
     r'\.(srt|ass|ssa|vtt|sup|idx|sub|lrc)$',
     caseSensitive: false,
