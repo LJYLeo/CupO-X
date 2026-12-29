@@ -6,9 +6,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/playback_models.dart';
 import '../../core/models/vod_item.dart';
+import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/pinyin_suggest_service.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/utils/device_profile.dart';
+import '../../core/utils/media_type.dart';
 import '../../core/utils/title_cleaner.dart';
 import '../theme/cupo_theme.dart';
 import '../widgets/lan_push_qr_dialog.dart';
@@ -94,6 +96,7 @@ class SearchPageState extends State<SearchPage> {
   String _lastSuggestQuery = '';
   String _activeKeyword = '';
   String _selectedSiteFilter = ''; // '' = all sites
+  bool? _seriesFilter;
 
   String get activeKeyword => _activeKeyword;
 
@@ -233,6 +236,7 @@ class SearchPageState extends State<SearchPage> {
       _suggestions = const [];
       _lastSuggestQuery = '';
       _selectedSiteFilter = '';
+      _seriesFilter = null;
       _clearChunks();
       _pendingFocusFirstResult = false;
     });
@@ -563,6 +567,50 @@ class SearchPageState extends State<SearchPage> {
     throw RangeError.index(index, _cards);
   }
 
+  List<(SearchChunk, VodItem)>? get _filteredResults {
+    final series = _seriesFilter;
+    if (series == null) return null;
+    final selected = _bySite[_selectedSiteFilter];
+    return [
+      if (selected != null)
+        for (final item in selected.items)
+          if (isSeriesVod(item) == series) (selected, item),
+      if (selected == null)
+        for (final group in _order)
+          for (final (chunk, index) in _cards[group])
+            if (isSeriesVod(chunk.items[index]) == series)
+              (chunk, chunk.items[index]),
+    ];
+  }
+
+  Widget _buildTypeFilters(EdgeInsets padding) => Padding(
+    padding: padding,
+    child: Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        for (final (series, label) in <(bool?, String)>[
+          (null, '全部类型'),
+          (false, '电影'),
+          (true, '剧集'),
+        ])
+          CupoFocusPill(
+            key: ValueKey('search_media_type_$series'),
+            label: label,
+            selected: _seriesFilter == series,
+            onSelect: () => setState(() => _seriesFilter = series),
+          ),
+      ],
+    ),
+  );
+
+  String _resultRemark(VodItem item) => item.siteKey != CinemetaService.siteKey
+      ? item.remarks
+      : [
+          if (item.year.isNotEmpty) item.year,
+          isSeriesVod(item) == true ? '剧集' : '电影',
+        ].join(' · ');
+
   Future<void> _showLanPushDialog() async {
     await showLanPushQrDialog(
       context,
@@ -677,7 +725,8 @@ class SearchPageState extends State<SearchPage> {
     final history = widget.sourceManager.storage.isInitialized
         ? widget.sourceManager.storage.getSearchHistory()
         : const <String>[];
-    final resultCount =
+    final filtered = _filteredResults;
+    final resultCount = filtered?.length ??
         _bySite[_selectedSiteFilter]?.items.length ?? _totalResultCount;
     final showSuggestions = _isSuggesting || _suggestions.isNotEmpty;
     final showHistory = history.isNotEmpty &&
@@ -1065,6 +1114,10 @@ class SearchPageState extends State<SearchPage> {
                 ),
 
                 if (_activeKeyword.isNotEmpty && _bySite.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _buildTypeFilters(const EdgeInsets.only(bottom: 8)),
+                  ),
+                if (_activeKeyword.isNotEmpty && _bySite.isNotEmpty)
                   SliverPersistentHeader(
                     pinned: true,
                     delegate: _SiteFilterHeaderDelegate(
@@ -1120,9 +1173,11 @@ class SearchPageState extends State<SearchPage> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Text(
-                            '暂无直出片源，可按右键点选上方中文联想片名精准搜索',
-                            style: TextStyle(color: CupoColors.textSecondary),
+                          Text(
+                            _seriesFilter != null
+                                ? '当前范围暂无${_seriesFilter! ? '剧集' : '电影'}'
+                                : '暂无直出片源，可按右键点选上方中文联想片名精准搜索',
+                            style: const TextStyle(color: CupoColors.textSecondary),
                           ),
                           const SizedBox(height: 14),
                           CupoTvActionButton(
@@ -1151,7 +1206,7 @@ class SearchPageState extends State<SearchPage> {
                       ),
                       delegate: SliverChildBuilderDelegate(
                         (_, idx) {
-                          final (chunk, item) = _resultAt(idx);
+                          final (chunk, item) = filtered?[idx] ?? _resultAt(idx);
                           final isLeftCol = idx % columns == 0;
                           final isTopRowWithoutHeader = idx < columns &&
                               !showSuggestions &&
@@ -1161,11 +1216,13 @@ class SearchPageState extends State<SearchPage> {
                             focusNode: idx == 0 ? _firstResultFocusNode : null,
                             title: item.title,
                             posterUrl: item.posterUrl,
-                            remarks: item.remarks,
+                            remarks: _resultRemark(item),
                             score: item.score,
                             siteBadge: item.siteName,
                             playSources: item.playSources,
-                            isPanSource: chunk.isPanSite,
+                            isPanSource: chunk.siteKey == CinemetaService.siteKey
+                                ? null
+                                : chunk.isPanSite,
                             onPosterInvalid: _handlePosterInvalid,
                             onKeyEvent: (_, event) {
                               if (event is! KeyDownEvent) {
@@ -1204,7 +1261,8 @@ class SearchPageState extends State<SearchPage> {
     final history = widget.sourceManager.storage.isInitialized
         ? widget.sourceManager.storage.getSearchHistory()
         : const <String>[];
-    final resultCount =
+    final filtered = _filteredResults;
+    final resultCount = filtered?.length ??
         _bySite[_selectedSiteFilter]?.items.length ?? _totalResultCount;
     final columns =
         isWide ? (MediaQuery.sizeOf(context).width >= 1240 ? 6 : 5) : 3;
@@ -1447,6 +1505,12 @@ class SearchPageState extends State<SearchPage> {
 
           // Pinned compact 44px site-filter bar (pan/wogg sites pinned right after 全部)
           if (_activeKeyword.isNotEmpty && _bySite.isNotEmpty)
+            SliverToBoxAdapter(
+              child: _buildTypeFilters(
+                EdgeInsets.fromLTRB(hPad, 0, hPad + viewPadding.right, 8),
+              ),
+            ),
+          if (_activeKeyword.isNotEmpty && _bySite.isNotEmpty)
             SliverPersistentHeader(
               pinned: true,
               delegate: _SiteFilterHeaderDelegate(
@@ -1504,10 +1568,12 @@ class SearchPageState extends State<SearchPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text(
-                        '未找到匹配影片，请尝试更简短的关键词或检查已启用的站源',
+                      Text(
+                        _seriesFilter != null
+                            ? '当前范围暂无${_seriesFilter! ? '剧集' : '电影'}'
+                            : '未找到匹配影片，请尝试更简短的关键词或检查已启用的站源',
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: CupoColors.textSecondary),
+                        style: const TextStyle(color: CupoColors.textSecondary),
                       ),
                       const SizedBox(height: 14),
                       CupoTvActionButton(
@@ -1539,16 +1605,18 @@ class SearchPageState extends State<SearchPage> {
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (_, idx) {
-                    final (chunk, item) = _resultAt(idx);
+                    final (chunk, item) = filtered?[idx] ?? _resultAt(idx);
                     return PosterCard(
                       focusNode: idx == 0 ? _firstResultFocusNode : null,
                       title: item.title,
                       posterUrl: item.posterUrl,
-                      remarks: item.remarks,
+                      remarks: _resultRemark(item),
                       score: item.score,
                       siteBadge: item.siteName,
                       playSources: item.playSources,
-                      isPanSource: chunk.isPanSite,
+                      isPanSource: chunk.siteKey == CinemetaService.siteKey
+                          ? null
+                          : chunk.isPanSite,
                       onPosterInvalid: _handlePosterInvalid,
                       onTap: () => widget.onOpenDetail(item),
                     );

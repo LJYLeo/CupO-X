@@ -820,11 +820,13 @@ class SourceManager extends ChangeNotifier {
 
   Future<List<CinemetaTitle>> searchCinemeta(
     String query, {
+    bool? series,
     CancelToken? cancelToken,
-  }) => _loadCinemeta(query: query, cancelToken: cancelToken);
+  }) => _loadCinemeta(query: query, series: series, cancelToken: cancelToken);
 
   Future<List<CinemetaTitle>> _loadCinemeta({
     String query = '',
+    bool? series,
     CancelToken? cancelToken,
   }) async {
     Object? error;
@@ -845,6 +847,11 @@ class SourceManager extends ChangeNotifier {
         error = e;
         return const [];
       }
+    }
+    if (series != null) {
+      final titles = await load(series);
+      if (error != null) throw error!;
+      return titles;
     }
     final [movies, shows] = await Future.wait([load(false), load(true)]);
     if (movies.isEmpty && shows.isEmpty && error != null) throw error!;
@@ -1319,6 +1326,15 @@ class SourceManager extends ChangeNotifier {
     Future<void> builtInSearch(CancelToken token) async {
       try {
         final titles = await searchCinemeta(kw, cancelToken: token);
+        final mainTitle = TitleCleaner.seriesTitleFallback(kw);
+        if (mainTitle != null &&
+            !titles.any((title) => title.series) &&
+            !token.isCancelled) {
+          final series = await searchCinemeta(
+            mainTitle, series: true, cancelToken: token,
+          ).catchError((_) => <CinemetaTitle>[]);
+          if (series.length == 1) titles.add(series.single);
+        }
         if (controller.isClosed) return;
         controller.add(SearchChunk(
           siteKey: CinemetaService.siteKey,

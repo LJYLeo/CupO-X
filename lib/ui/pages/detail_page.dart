@@ -303,6 +303,7 @@ class _DetailPageState extends State<DetailPage> {
 
   late VodItem _vod;
   MediaMeta? _meta;
+  CinemetaTitle? _matchedCinemetaTitle;
   WatchHistoryItem? _history;
   bool _isFavorite = false;
   bool _isOpeningPlayer = false;
@@ -517,8 +518,12 @@ class _DetailPageState extends State<DetailPage> {
     final isWide = CupoBreakpoints.isWide(context);
     final viewPadding = MediaQuery.paddingOf(context);
     final cleanTitle = TitleCleaner.cleanTitle(_vod.title);
-    final effectiveYear =
-        _vod.year.isNotEmpty ? _vod.year : (_meta?.year ?? '');
+    final matched = _matchedCinemetaTitle;
+    final effectiveYear = matched != null && matched.year.isNotEmpty
+        ? matched.year
+        : _vod.year.isNotEmpty
+            ? _vod.year
+            : (_meta?.year ?? '');
     final parsedScore = TitleCleaner.extractScore(_vod.score) ??
         ((_meta != null && _meta!.hasValidRating) ? _meta!.rating : null);
     final overview =
@@ -940,6 +945,9 @@ class _DetailPageState extends State<DetailPage> {
                     manager: widget.sourceManager,
                     searchQuery: widget.searchQuery,
                     active: showCinemeta,
+                    onTitleMatched: _isCinemeta
+                        ? null
+                        : (title) => setState(() => _matchedCinemetaTitle = title),
                   ),
           ),
         if (!showCinemeta && !_isCinemeta)

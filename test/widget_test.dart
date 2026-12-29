@@ -155,11 +155,18 @@ void main() {
       'id': 'tt1234567', 'name': 'Fixture Series', 'type': 'series',
       'releaseInfo': '2024',
     };
+    const movie = {
+      'id': 'tt7654321', 'name': 'Fixture Film', 'type': 'movie',
+      'releaseInfo': '2001',
+    };
     dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
       final path = request.uri.path;
       requests.add(path);
       final data = switch (path) {
         '/catalog/series/top/search=Fixture.json' => {'metas': [meta]},
+        '/catalog/movie/top/search=Fixture%3A%20Pilot.json' => {
+          'metas': [movie],
+        },
         '/catalog/series/top.json' => {'metas': [meta]},
         '/meta/series/tt1234567.json' => {
           'meta': {
@@ -204,7 +211,7 @@ void main() {
       theme: CupoTheme.build(),
       home: Scaffold(body: Builder(builder: (context) => SearchPage(
         sourceManager: manager,
-        externalQuery: 'Fixture',
+        externalQuery: 'Fixture: Pilot',
         forceTvMode: false,
         onOpenDetail: (item) => Navigator.of(context).push(
           MaterialPageRoute<void>(builder: (_) => DetailPage(
@@ -214,30 +221,41 @@ void main() {
       ))),
     ));
     await tester.pumpAndSettle();
+    final seriesCard = find.widgetWithText(PosterCard, 'Fixture Series');
+    final movieCard = find.widgetWithText(PosterCard, 'Fixture Film');
+    expect(seriesCard, findsWidgets);
+    expect(movieCard, findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('search_media_type_false')));
+    await tester.pumpAndSettle();
+    expect(seriesCard, findsNothing);
+    expect(movieCard, findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('search_media_type_true')));
+    await tester.pumpAndSettle();
+    expect(seriesCard, findsWidgets);
+    expect(movieCard, findsNothing);
     final catalogRequestsBeforeOpen = requests
         .where((path) => path.startsWith('/catalog/'))
         .length;
-    await tester.tap(find.widgetWithText(PosterCard, 'Fixture Series').first);
+    await tester.tap(seriesCard.first);
     await tester.pumpAndSettle();
     final cinemetaRoute = find.byKey(const ValueKey('detail_route_cinemeta'));
     expect(tester.widget<CupoFocusPill>(cinemetaRoute).selected, isTrue);
     expect(requests.where((path) => path.startsWith('/catalog/')),
         hasLength(catalogRequestsBeforeOpen));
-    final pilot = find.text('Pilot BT');
-    await tester.ensureVisible(pilot);
-    expect(pilot, findsOneWidget);
-    final episodePicker = find.byType(DropdownButton<int>).last;
-    await tester.ensureVisible(episodePicker);
-    await tester.tap(episodePicker);
+    expect(find.text('S01E01'), findsOneWidget);
+    expect(find.text('S01E02'), findsOneWidget);
+    expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
+    final changeSource = find.text('换片源');
+    await tester.ensureVisible(changeSource);
+    await tester.tap(changeSource);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('第 2 集').last);
-    await tester.pumpAndSettle();
-    expect(find.text('Episode Two BT'), findsOneWidget);
-    expect(pilot, findsNothing);
+    expect(find.textContaining('Pilot BT'), findsOneWidget);
+    expect(find.text('默认片源'), findsOneWidget);
     expect(requests.where((path) => path.startsWith('/stream/')), [
       '/stream/series/tt1234567:1:1.json',
-      '/stream/series/tt1234567:1:2.json',
     ]);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -282,6 +300,14 @@ void main() {
             },
           ],
         },
+        '/catalog/series/top/search=Fixture%20Series.json' => {
+          'metas': [series],
+        },
+        '/catalog/series/top/search=Fixture%20Series%3A%20Special.json' => {
+          'metas': [
+            {...series, 'id': 'tt9876543', 'name': 'Fixture Podcast'},
+          ],
+        },
         '/meta/series/tt1234567.json' => {
           'meta': {
             ...series,
@@ -318,38 +344,38 @@ void main() {
       dir.deleteSync(recursive: true);
     });
     await tester.runAsync(() => manager.init());
-    Future<void> showDetail(String typeName) => tester.pumpWidget(MaterialApp(
+    Future<void> showDetail({required bool numbered}) => tester.pumpWidget(MaterialApp(
       theme: CupoTheme.build(),
       home: DetailPage(
-        key: ValueKey(typeName),
+        key: ValueKey(numbered),
         sourceManager: manager,
         searchQuery: 'Fixture',
         initialItem: VodItem(
           id: 'subscription-series',
           siteKey: 'fixture',
           siteName: 'Subscription',
-          title: 'Fixture Special',
-          year: '2026',
-          typeName: typeName,
-          playSources: const [
+          title: numbered ? 'Fixture Series: Special' : 'Fixture Special',
+          year: numbered ? '2001' : '',
+          typeName: numbered ? '电影' : '',
+          playSources: [
             PlaySource(
               name: '夸克网盘',
               episodes: [
                 PlayEpisode(
-                  name: 'Quark variant one',
+                  name: numbered ? 'S01E01.mkv' : 'Quark variant one',
                   url: 'https://example.invalid/quark1',
                   panProvider: 'quark',
                   panFid: 'quark1',
                 ),
                 PlayEpisode(
-                  name: 'Quark variant two',
+                  name: numbered ? 'S01E02.mkv' : 'Quark variant two',
                   url: 'https://example.invalid/quark2',
                   panProvider: 'quark',
                   panFid: 'quark2',
                 ),
               ],
             ),
-            PlaySource(
+            const PlaySource(
               name: '百度网盘',
               episodes: [
                 PlayEpisode(
@@ -364,7 +390,7 @@ void main() {
         ),
       ),
     ));
-    await showDetail('电视剧');
+    await showDetail(numbered: true);
     await tester.pumpAndSettle();
     final cinemetaRoute = find.byKey(const ValueKey('detail_route_cinemeta'));
     await tester.ensureVisible(cinemetaRoute);
@@ -380,36 +406,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('立即播放'), findsNothing);
     expect(quarkEpisode, findsNothing);
-    expect(find.widgetWithText(ListTile, 'Fixture Special'), findsNothing);
-    expect(find.text('Old Fixture Series'), findsNothing);
+    expect(find.text('Fixture Series · 2026 · 剧集'), findsOneWidget);
+    expect(find.text('S01E01'), findsOneWidget);
+    expect(find.text('S01E02'), findsOneWidget);
     expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
-    final match = find.widgetWithText(ListTile, 'Fixture Series');
-    await tester.ensureVisible(match);
-    await tester.tap(match);
-    await tester.pumpAndSettle();
-    final btSource = find.text('Fixture BT');
-    await tester.ensureVisible(btSource);
-    expect(btSource, findsOneWidget);
-    expect(requests.where((path) => path.startsWith('/stream/')),
-        ['/stream/series/tt1234567:1:1.json']);
 
     final quarkRoute = find.byKey(const ValueKey('detail_route_0'));
     await tester.ensureVisible(quarkRoute);
     await tester.tap(quarkRoute);
     await tester.pumpAndSettle();
-    expect(btSource, findsNothing);
+    expect(find.text('S01E02'), findsNothing);
     expect(quarkEpisode, findsOneWidget);
     await tester.tap(cinemetaRoute);
     await tester.pumpAndSettle();
-    expect(btSource, findsOneWidget);
-    expect(requests.where((path) => path.startsWith('/stream/')), hasLength(1));
+    expect(find.text('S01E02'), findsOneWidget);
+    expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
 
-    await showDetail('');
+    await showDetail(numbered: false);
     await tester.pumpAndSettle();
     await tester.ensureVisible(cinemetaRoute);
     await tester.tap(cinemetaRoute);
     await tester.pumpAndSettle();
     final movie = find.widgetWithText(ListTile, 'Fixture Special');
+    final match = find.widgetWithText(ListTile, 'Fixture Series');
     final movieType = find.widgetWithText(CupoFocusPill, '电影');
     final seriesType = find.widgetWithText(CupoFocusPill, '剧集');
     expect(movie, findsNothing);
@@ -423,8 +442,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(movie, findsNothing);
     expect(match, findsOneWidget);
-    expect(find.text('Old Fixture Series'), findsNothing);
-    expect(requests.where((path) => path.startsWith('/stream/')), hasLength(1));
+    expect(find.text('Old Fixture Series'), findsOneWidget);
+    expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -1,6 +1,8 @@
 # Torrentio BT 播放（实验功能）
 
-在影片详情页点 **Torrentio**。确认电影或剧集，剧集需填写季和集。按片名查询后从 Cinemeta 候选中核对年份，或直接输入 IMDb 编号（例如开放短片 Big Buck Bunny 的 tt1254207）。点击片源开始连接。配置区可替换为 torrentio.strem.fun 的 HTTPS manifest.json 地址，仅当前页面生效。只识别 BT 结果，不处理 Debrid 直链。
+在影片详情页选 **Cinemeta** 线路。剧集选择已播出的集数，电影点「播放正片」。CupO-X 按当前 Torrentio 配置的返回顺序使用该集的第一个有效 BT 片源。详情页和播放器里的「换片源」可以选同一集的其他版本。
+
+Cinemeta 提供片名、类型、年份和分集资料，Torrentio 按 IMDb 编号和季集提供片源。订阅条目无法自动匹配时，可从候选中核对类型与年份，也可输入影片原名或 IMDb 编号。Torrentio 的 HTTPS manifest.json 地址可在设置中修改，支持 BT 结果。
 
 查询片名会访问 Cinemeta，查询片源会把 IMDb 编号和季集信息发给 Torrentio。选源后，设备通过 libtorrent 连接其他节点，节点可看到你的 IP，并可能产生上传流量。请仅播放有权使用的内容。建议用 Wi-Fi，留出足够存储空间，当前没有固定缓存上限。
 

@@ -77,7 +77,7 @@ void main() {
                 },
               },
               '/stream/series/tt1234567:1:1.json' => {
-                'streams': [_source('Pilot 1080p')],
+                'streams': [_source('Pilot 1080p'), _source('Pilot 4K')],
               },
               '/stream/series/tt1234567:1:2.json' => {
                 'streams': [
@@ -114,21 +114,31 @@ void main() {
                 vod: title.toVodItem(),
                 manager: manager,
                 createBtStream: () => _TestBtStream(events),
-                buildPlayer: (vod, index, requestSource) => PlayerPage.vod(
-                  sourceManager: manager,
-                  vod: vod,
-                  initialEpisodeIndex: index,
-                  onRequestEpisodeSource: requestSource,
-                  testDisableNativePlayer: true,
-                ),
+                buildPlayer: (vod, index, requestSource, changeSource) =>
+                    PlayerPage.vod(
+                      sourceManager: manager,
+                      vod: vod,
+                      initialEpisodeIndex: index,
+                      onRequestEpisodeSource: requestSource,
+                      onChangePlaybackSource: changeSource,
+                      testDisableNativePlayer: true,
+                    ),
               ),
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Pilot 1080p'));
+      expect(find.text('S01E01'), findsOneWidget);
+      expect(find.text('S01E02'), findsOneWidget);
+      expect(find.text('S01E03'), findsNothing);
+      expect(events, isEmpty);
+
+      await tester.tap(find.text('S01E01'));
       await tester.pumpAndSettle();
+      expect(events, ['1', 'open Pilot 1080p']);
+      expect(find.byType(PlayerPage), findsOneWidget);
+
       await tester.tap(find.byKey(const ValueKey('player_osd_drawer_btn')));
       await tester.pumpAndSettle();
       expect(find.text('选集 · Torrentio（共 2 集）'), findsOneWidget);
@@ -138,16 +148,33 @@ void main() {
 
       await tester.tap(find.text('S1E2'));
       await tester.pumpAndSettle();
-      expect(find.byType(PlayerPage), findsNothing);
-      expect(find.text('Episode Two 4K'), findsOneWidget);
-      expect(find.text('Episode Two 1080p'), findsOneWidget);
-      expect(events, ['1', 'open Pilot 1080p', 'close', '2']);
+      expect(find.byType(PlayerPage), findsOneWidget);
+      expect(events, [
+        '1',
+        'open Pilot 1080p',
+        'close',
+        '2',
+        'open Episode Two 4K',
+      ]);
 
+      await tester.tap(
+        find.byKey(const ValueKey('player_osd_change_source_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('S01E02 · 片源'), findsOneWidget);
       await tester.tap(find.text('Episode Two 1080p'));
       await tester.pumpAndSettle();
       final player = tester.widget<PlayerPage>(find.byType(PlayerPage));
       expect(player.initialEpisodeIndex, 1);
-      expect(events.last, 'open Episode Two 1080p');
+      expect(events, [
+        '1',
+        'open Pilot 1080p',
+        'close',
+        '2',
+        'open Episode Two 4K',
+        'close',
+        'open Episode Two 1080p',
+      ]);
       await tester.pumpWidget(const SizedBox());
     },
   );

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -738,7 +739,10 @@ class _CupoTvTextFieldState extends State<CupoTvTextField> {
               child: TextField(
                 controller: widget.controller,
                 focusNode: _inputFocus,
-                readOnly: !_editing,
+                // Keep the native macOS text accessibility node editable when
+                // history and suggestions update the controller outside editing.
+                readOnly: !_editing &&
+                    defaultTargetPlatform != TargetPlatform.macOS,
                 canRequestFocus: _editing,
                 textInputAction: widget.textInputAction,
                 style: widget.style ??

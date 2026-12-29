@@ -15,7 +15,7 @@ class ParsedTitle {
 /// Faithful cross-platform Dart port of CupO TV's battle-tested title/remark cleaner.
 abstract final class TitleCleaner {
   static final RegExp _yearPattern = RegExp(
-    r'(?:^|[\s(\[（【\-_/·])((?:19|20)\d{2})(?:$|[\s)\]）】\-_/·年])',
+    r'(?:^|[\s(\[（【\-–—_/·])((?:19|20)\d{2})(?:$|[\s)\]）】\-–—_/·年])',
   );
   static final RegExp _seasonPattern = RegExp(
     r'(第[一二三四五六七八九十\d]+季|S\d{1,2}|Season\s*\d+)',
@@ -289,5 +289,14 @@ abstract final class TitleCleaner {
     final prefix = trimmed.substring(0, match.start).trim();
     if (prefix.length < 2 || prefix == trimmed) return null;
     return prefix;
+  }
+
+  /// A catalog may index a series by its main title while a provider uses
+  /// the subtitle of an installment.
+  static String? seriesTitleFallback(String title) {
+    final prefix = extractMainTitleFallback(title) ??
+        title.split(RegExp(r'(?<=[\u3400-\u9fff])[与和與](?=[\u3400-\u9fff])'))
+            .first.trim();
+    return prefix != title && normalizeKey(prefix).length >= 4 ? prefix : null;
   }
 }

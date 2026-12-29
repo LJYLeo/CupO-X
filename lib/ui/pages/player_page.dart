@@ -48,6 +48,7 @@ class PlayerPage extends StatefulWidget {
     this.initialPositionMs = 0,
     this.onOpenCloudSettings,
     this.onRequestEpisodeSource,
+    this.onChangePlaybackSource,
     @visibleForTesting this.testDisableNativePlayer = false,
     @visibleForTesting this.testDisableAutoRouteFailover = false,
   })  : liveGroups = const [],
@@ -73,7 +74,8 @@ class PlayerPage extends StatefulWidget {
         initialEpisodeIndex = 0,
         initialPositionMs = 0,
         onOpenCloudSettings = null,
-        onRequestEpisodeSource = null;
+        onRequestEpisodeSource = null,
+        onChangePlaybackSource = null;
 
   final SourceManager sourceManager;
   final VodItem? vod;
@@ -82,8 +84,9 @@ class PlayerPage extends StatefulWidget {
   final int initialPositionMs;
   final VoidCallback? onOpenCloudSettings;
 
-  /// Requests source selection for another episode outside this player.
+  /// Requests playback of another episode outside this player.
   final ValueChanged<int>? onRequestEpisodeSource;
+  final Future<void> Function()? onChangePlaybackSource;
   final bool testDisableNativePlayer;
   final bool testDisableAutoRouteFailover;
   final Future<void> Function(String url)? testOnLiveOpen;
@@ -3328,6 +3331,18 @@ class _PlayerPageState extends State<PlayerPage> {
     if (mounted) request(index);
   }
 
+  Future<void> _changePlaybackSource() async {
+    final change = widget.onChangePlaybackSource;
+    if (change == null || _isModalSheetOpen || _castBusy) return;
+    _isModalSheetOpen = true;
+    try {
+      await change();
+    } finally {
+      _isModalSheetOpen = false;
+      _restoreFocusAfterModalClosed();
+    }
+  }
+
   Future<void> _persistWatchProgress({bool periodic = false}) async {
     // A loopback BT URL expires as soon as the player closes.
     if (widget.vod?.siteKey == '__torrentio') return;
@@ -5129,6 +5144,22 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
         );
       }
+      if (widget.onChangePlaybackSource != null) {
+        final fn = takePrimaryFocusNode();
+        buttons.add(
+          CupoTvActionButton(
+            key: const ValueKey('vod_error_change_source_btn'),
+            focusNode: fn,
+            autofocus: fn != null,
+            variant: fn != null
+                ? CupoTvActionButtonVariant.primary
+                : CupoTvActionButtonVariant.secondary,
+            icon: Icons.alt_route_rounded,
+            label: '换片源',
+            onPressed: () => unawaited(_changePlaybackSource()),
+          ),
+        );
+      }
       final retryFn = takePrimaryFocusNode();
       buttons.add(
         CupoTvActionButton(
@@ -5653,6 +5684,14 @@ class _PlayerPageState extends State<PlayerPage> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             if (!widget.isLiveMode) ...[
+                              if (widget.onChangePlaybackSource != null) ...[
+                                _OsdPillButton(
+                                  key: const ValueKey('player_osd_change_source_btn'),
+                                  label: '换片源',
+                                  onTap: _changePlaybackSource,
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                               if (_canSwitchQualityOrRoute) ...[
                                 _OsdPillButton(
                                   key: const ValueKey('player_osd_quality_btn'),
