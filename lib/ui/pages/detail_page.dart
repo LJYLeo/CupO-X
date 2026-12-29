@@ -7,6 +7,7 @@ import '../../core/cloud/pan_resolver.dart';
 import '../../core/models/media_meta.dart';
 import '../../core/models/playback_models.dart';
 import '../../core/models/vod_item.dart';
+import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/utils/title_cleaner.dart';
 import '../theme/cupo_theme.dart';
@@ -309,6 +310,7 @@ class _DetailPageState extends State<DetailPage> {
   bool _reversedOrder = false;
   int _selectedRouteIndex = 0;
   int _selectedChunkIndex = 0;
+  bool get _isCinemeta => _vod.siteKey == CinemetaService.siteKey;
 
   @override
   void initState() {
@@ -329,6 +331,10 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _loadMetadataAndDetail() async {
+    if (_isCinemeta) {
+      setState(() => _isLoadingDetail = false);
+      return;
+    }
     if (mounted) {
       setState(() {
         _isLoadingDetail = true;
@@ -712,7 +718,9 @@ class _DetailPageState extends State<DetailPage> {
                             ),
                           ],
                           const SizedBox(height: 24),
-                          _buildRoutesAndEpisodes(activeSource),
+                          if (!_isCinemeta) _buildRoutesAndEpisodes(activeSource),
+                          if (widget.sourceManager.torrentioEnabled)
+                            _buildTorrentioSources(),
                           const SizedBox(height: 48),
                         ],
                       ),
@@ -797,31 +805,23 @@ class _DetailPageState extends State<DetailPage> {
       spacing: 12,
       runSpacing: 10,
       children: [
-        FilledButton.icon(
-          autofocus: true,
-          onPressed: () {
-            if (hasResume) {
-              _openPlayer(
-                routeIndex: _history!.routeIndex,
-                episodeIndex: _history!.episodeIndex,
-                positionMs: _history!.positionMs,
-              );
-            } else {
-              _openPlayer(routeIndex: _selectedRouteIndex, episodeIndex: 0);
-            }
-          },
-          icon: const Icon(Icons.play_arrow_rounded, size: 22),
-          label: Text(primaryLabel),
-        ),
-        OutlinedButton.icon(
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => TorrentioPage(vod: _vod, manager: widget.sourceManager),
-            ),
+        if (!_isCinemeta)
+          FilledButton.icon(
+            autofocus: true,
+            onPressed: () {
+              if (hasResume) {
+                _openPlayer(
+                  routeIndex: _history!.routeIndex,
+                  episodeIndex: _history!.episodeIndex,
+                  positionMs: _history!.positionMs,
+                );
+              } else {
+                _openPlayer(routeIndex: _selectedRouteIndex, episodeIndex: 0);
+              }
+            },
+            icon: const Icon(Icons.play_arrow_rounded, size: 22),
+            label: Text(primaryLabel),
           ),
-          icon: const Icon(Icons.hub_outlined, size: 18),
-          label: const Text('Torrentio'),
-        ),
         OutlinedButton.icon(
           onPressed: _toggleFavorite,
           icon: Icon(
@@ -840,12 +840,30 @@ class _DetailPageState extends State<DetailPage> {
           icon: const Icon(Icons.search_rounded, size: 18),
           label: const Text('搜同名'),
         ),
-        OutlinedButton.icon(
-          onPressed: () => setState(() => _reversedOrder = !_reversedOrder),
-          icon: const Icon(Icons.swap_vert_rounded, size: 18),
-          label: Text(_reversedOrder ? '正序' : '倒序'),
-        ),
+        if (!_isCinemeta)
+          OutlinedButton.icon(
+            onPressed: () => setState(() => _reversedOrder = !_reversedOrder),
+            icon: const Icon(Icons.swap_vert_rounded, size: 18),
+            label: Text(_reversedOrder ? '正序' : '倒序'),
+          ),
       ],
+    );
+  }
+
+  Widget _buildTorrentioSources() {
+    final sources = TorrentioSources(vod: _vod, manager: widget.sourceManager);
+    if (_isCinemeta) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Torrentio', style: Theme.of(context).textTheme.titleMedium),
+          sources,
+        ],
+      );
+    }
+    return ExpansionTile(
+      title: const Text('Torrentio'),
+      children: [sources],
     );
   }
 

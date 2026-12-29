@@ -578,6 +578,45 @@ class _SettingsPageState extends State<SettingsPage> {
     return '未绑定 · 零 AppKey 扫码 / 粘贴 Cookie（SVIP 原画 + 普通号免限速 1080P）';
   }
 
+  Future<void> _configureTorrentio() async {
+    final manager = widget.sourceManager;
+    var value = manager.storage.torrentioManifest;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Torrentio 设置'),
+        content: TextFormField(
+          initialValue: value,
+          autocorrect: false,
+          keyboardType: TextInputType.url,
+          onChanged: (text) => value = text,
+          onFieldSubmitted: (text) => Navigator.pop(dialogContext, text),
+          decoration: const InputDecoration(
+            labelText: 'Torrentio manifest.json 地址',
+            helperText: '留空使用默认配置',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, value),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await manager.setTorrentioManifest(result);
+      _toast('已保存 Torrentio 设置');
+    } on ArgumentError {
+      _toast('请输入 Torrentio 的 HTTPS manifest.json 地址');
+    }
+  }
+
   void _toast(String text) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -643,6 +682,29 @@ class _SettingsPageState extends State<SettingsPage> {
                 _buildTvQuickActionsCard(
                   quarkBound: quarkBound,
                   quarkAccount: _quarkAccount,
+                ),
+                const SizedBox(height: 18),
+
+                _SettingsSection(
+                  title: 'Torrentio',
+                  subtitle: '内置影视发现与 BT 片源',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('启用 Torrentio'),
+                        value: widget.sourceManager.torrentioEnabled,
+                        onChanged: initialized
+                            ? widget.sourceManager.setTorrentioEnabled
+                            : null,
+                      ),
+                      TextButton(
+                        onPressed: initialized ? _configureTorrentio : null,
+                        child: const Text('配置 Torrentio'),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 18),
 

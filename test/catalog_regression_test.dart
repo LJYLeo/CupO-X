@@ -514,6 +514,7 @@ void main() {
       () async {
         final f = await create();
         final m = f.manager;
+        await m.storage.setTorrentioEnabled(false);
         await m.importSubscriptionText(f.routes(['A', 'B', 'C']));
         final slow = m.switchRepoRoute(m.repoRoutes[1]);
         await f.arrived.future.timeout(const Duration(seconds: 3));
@@ -1031,6 +1032,7 @@ void main() {
         final m = f.manager;
         if (page == 'late') f.cms.oldCategory = Completer<List<VodItem>>();
         await tester.runAsync(() async {
+          await m.storage.setTorrentioEnabled(false);
           await m.importSubscriptionText(f.routes(['A', 'C']));
           await f.waitHome();
         });

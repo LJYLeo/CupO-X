@@ -40,6 +40,8 @@ class StorageService {
   static const _kLanSyncDeviceId = 'cupox.lan_sync_device_id';
   static const String _kFavoritesJson = 'cupox.favorites_json';
   static const String _kSearchHistory = 'cupox.search_history';
+  static const String _kTorrentioEnabled = 'cupox.torrentio_enabled';
+  static const String _kTorrentioManifest = 'cupox.torrentio_manifest';
   static const String _kQuarkCookie = 'cupox.quark_cookie';
   static const String _kUcCookie = 'cupox.uc_cookie';
   static const String _kBaiduCookie = 'cupox.baidu_cookie';
@@ -545,6 +547,18 @@ class StorageService {
   // ---------------------------------------------------------------------------
   // Cloud Drive Credentials & Scraper / Player Settings
   // ---------------------------------------------------------------------------
+
+  bool get torrentioEnabled => _requirePrefs.getBool(_kTorrentioEnabled) ?? true;
+
+  Future<void> setTorrentioEnabled(bool enabled) async {
+    await _requirePrefs.setBool(_kTorrentioEnabled, enabled);
+  }
+
+  String get torrentioManifest => _requirePrefs.getString(_kTorrentioManifest) ?? '';
+
+  Future<void> setTorrentioManifest(String manifest) async {
+    await _requirePrefs.setString(_kTorrentioManifest, manifest);
+  }
 
   String get quarkCookie => _requirePrefs.getString(_kQuarkCookie) ?? '';
 

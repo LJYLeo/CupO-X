@@ -13,6 +13,8 @@ import 'package:cupo_x/core/models/playback_models.dart';
 import 'package:cupo_x/core/models/site_config.dart';
 import 'package:cupo_x/core/models/vod_item.dart';
 import 'package:cupo_x/core/player/player_device_controls.dart';
+import 'package:cupo_x/core/player/torrentio.dart';
+import 'package:cupo_x/core/sources/cinemeta_service.dart';
 import 'package:cupo_x/core/sources/cms_source_engine.dart';
 import 'package:cupo_x/core/sources/douban_discovery_engine.dart';
 import 'package:cupo_x/core/sources/lan_push_server.dart';
@@ -38,6 +40,7 @@ import 'package:cupo_x/ui/widgets/player_touch_gesture_layer.dart';
 import 'package:cupo_x/ui/widgets/poster_card.dart';
 import 'package:cupo_x/ui/widgets/tv_focusable.dart';
 import 'package:cupo_x/ui/widgets/tv_search_keyboard.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -137,6 +140,100 @@ double _railWidth(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('Torrentio works from search with no subscriptions and refreshes for the selected episode',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final dir = Directory.systemTemp.createTempSync('cupox_builtin_torrentio_');
+    final storage = StorageService(supportDirectory: dir);
+    final requests = <String>[];
+    final dio = Dio();
+    addTearDown(() {
+      dio.close(force: true);
+      dir.deleteSync(recursive: true);
+    });
+    const meta = {
+      'id': 'tt1234567', 'name': 'Fixture Series', 'type': 'series',
+      'releaseInfo': '2024',
+    };
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+      final path = request.uri.path;
+      requests.add(path);
+      final data = switch (path) {
+        '/catalog/series/top/search=Fixture.json' => {'metas': [meta]},
+        '/catalog/series/top.json' => {'metas': [meta]},
+        '/meta/series/tt1234567.json' => {
+          'meta': {
+            ...meta,
+            'videos': [
+              {'season': 1, 'episode': 1, 'title': 'Pilot'},
+              {'season': 1, 'episode': 2, 'title': 'Episode Two'},
+            ],
+          },
+        },
+        '/stream/series/tt1234567:1:1.json' ||
+        '/stream/series/tt1234567:1:2.json' => {
+          'streams': [
+            {
+              'infoHash': '0123456789abcdef0123456789abcdef01234567',
+              'title': path.endsWith(':1.json') ? 'Pilot BT' : 'Episode Two BT',
+            },
+          ],
+        },
+        _ => {'metas': <Object>[]},
+      };
+      handler.resolve(
+        Response<Map<String, dynamic>>(
+          requestOptions: request, statusCode: 200, data: data,
+        ),
+      );
+    }));
+    final manager = SourceManager(
+      storage: storage,
+      cinemetaService: CinemetaService(dio: dio),
+      torrentioService: TorrentioService(dio: dio),
+    );
+    addTearDown(manager.dispose);
+    await tester.runAsync(() async {
+      await manager.init();
+      await manager.loadHome();
+    });
+    expect(manager.sites, isEmpty);
+    expect(manager.homeData.items.single.title, 'Fixture Series');
+    expect(storage.quarkCookie, isEmpty);
+    await tester.pumpWidget(MaterialApp(
+      theme: CupoTheme.build(),
+      home: Scaffold(body: Builder(builder: (context) => SearchPage(
+        sourceManager: manager,
+        externalQuery: 'Fixture',
+        forceTvMode: false,
+        onOpenDetail: (item) => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => DetailPage(
+            sourceManager: manager, initialItem: item,
+          )),
+        ),
+      ))),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PosterCard, 'Fixture Series').first);
+    await tester.pumpAndSettle();
+    final pilot = find.text('Pilot BT');
+    await tester.ensureVisible(pilot);
+    expect(pilot, findsOneWidget);
+    final episodePicker = find.byType(DropdownButton<int>).last;
+    await tester.ensureVisible(episodePicker);
+    await tester.tap(episodePicker);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第 2 集').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Episode Two BT'), findsOneWidget);
+    expect(pilot, findsNothing);
+    expect(requests.where((path) => path.startsWith('/stream/')), [
+      '/stream/series/tt1234567:1:1.json',
+      '/stream/series/tt1234567:1:2.json',
+    ]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('CupoXApp renders adaptive shell, onboarding, and settings tab',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -145,6 +242,7 @@ void main() {
 
     final storage = StorageService(supportDirectory: tempDir);
     await storage.init();
+    await storage.setTorrentioEnabled(false);
     final manager = SourceManager(storage: storage);
     await manager.init();
 
@@ -2644,8 +2742,8 @@ http://127.0.0.1/live/cctv6.m3u8
     // Red dot appears on Settings nav icon in CupoShell without interrupting dialog!
     expect(find.byKey(const ValueKey('settings_update_dot')), findsOneWidget);
 
-    // Navigate to Settings and verify About & Update card renders new version + channel
-    await tester.tap(find.text('导入订阅'));
+    // The update dot is part of the Settings navigation target.
+    await tester.tap(find.byKey(const ValueKey('settings_update_dot')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
@@ -2707,7 +2805,7 @@ http://127.0.0.1/live/cctv6.m3u8
   });
 
   testWidgets(
-      'Zero-source SearchPage renders friendly QR & Settings onboarding (TV focus lands on QR button) and auto-unlocks search after importing a site',
+      'With Torrentio off, zero-source search offers QR setup and unlocks after importing a site',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final tempDir = Directory.systemTemp.createTempSync('cupox_zero_search_');
@@ -2715,6 +2813,7 @@ http://127.0.0.1/live/cctv6.m3u8
 
     final storage = StorageService(supportDirectory: tempDir);
     await storage.init();
+    await storage.setTorrentioEnabled(false);
     final manager = SourceManager(storage: storage);
     await manager.init();
 
@@ -2882,7 +2981,7 @@ http://127.0.0.1/live/cctv6.m3u8
   });
 
   testWidgets(
-      'HomePage zero-source onboarding includes direct QR push button and LivePage load-error state shows focusable Retry + QR buttons',
+      'HomePage with Torrentio off offers QR setup and LivePage load errors offer Retry and QR',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final tempDir = Directory.systemTemp.createTempSync('cupox_home_live_err_');
@@ -2890,6 +2989,7 @@ http://127.0.0.1/live/cctv6.m3u8
 
     final storage = StorageService(supportDirectory: tempDir);
     await storage.init();
+    await storage.setTorrentioEnabled(false);
     final manager = SourceManager(storage: storage);
     await manager.init();
 

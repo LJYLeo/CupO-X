@@ -24,6 +24,7 @@ import 'package:cupo_x/core/update/update_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:cupo_x/core/sources/cms_source_engine.dart';
+import 'package:cupo_x/core/sources/cinemeta_service.dart';
 import 'package:cupo_x/core/sources/default_subscription_bootstrap.dart';
 import 'package:cupo_x/core/sources/douban_discovery_engine.dart';
 import 'package:cupo_x/core/sources/lan_push_server.dart';
@@ -1203,7 +1204,7 @@ CCTV-1,https://live.example.net/c1_a.m3u8
       expect(DoubanDiscoveryEngine.parseCollectionItems({'total': 0}), isEmpty);
     });
 
-    test('SourceManager defaults to douban_discovery and excludes it from aggregate search', () async {
+    test('SourceManager defaults to Cinemeta and excludes Douban from aggregate search', () async {
       SharedPreferences.setMockInitialValues({});
       final tempDir = Directory.systemTemp.createTempSync('cupox_douban_mgr_');
       addTearDown(() => tempDir.deleteSync(recursive: true));
@@ -1213,8 +1214,7 @@ CCTV-1,https://live.example.net/c1_a.m3u8
       final manager = SourceManager(storage: storage);
       await manager.init();
 
-      // Default active site on clean install is built-in Douban Discovery
-      expect(manager.activeSite?.key, DoubanDiscoveryEngine.siteKey);
+      expect(manager.activeSite?.key, CinemetaService.siteKey);
       expect(manager.allBrowsableSites.first.key, DoubanDiscoveryEngine.siteKey);
       expect(manager.sites, isEmpty);
 

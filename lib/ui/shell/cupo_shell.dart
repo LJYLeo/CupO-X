@@ -615,7 +615,7 @@ class _CupoShellState extends State<CupoShell> with WidgetsBindingObserver {
   }
 
   Future<void> _handleDoubanDiscoveryTap(VodItem item) async {
-    if (widget.sourceManager.sites.isEmpty) {
+    if (!widget.sourceManager.canSearchVod) {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(

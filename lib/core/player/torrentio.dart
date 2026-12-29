@@ -1,3 +1,41 @@
+import 'package:dio/dio.dart';
+
+const defaultTorrentioManifest = 'https://torrentio.strem.fun/manifest.json';
+
+class TorrentioService {
+  TorrentioService({Dio? dio})
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 10),
+              receiveTimeout: const Duration(seconds: 15),
+            ),
+          );
+
+  final Dio _dio;
+
+  Future<List<TorrentSource>> streams(
+    String imdbId, {
+    String manifest = defaultTorrentioManifest,
+    int? season,
+    int? episode,
+    CancelToken? cancelToken,
+  }) async {
+    final uri = torrentioUri(
+      manifest,
+      imdbId,
+      season: season,
+      episode: episode,
+    );
+    final response = await _dio.getUri<Map<String, dynamic>>(
+      uri,
+      cancelToken: cancelToken,
+    );
+    return TorrentSource.parse(response.data ?? {});
+  }
+}
+
 class TorrentSource {
   const TorrentSource({
     required this.hash,

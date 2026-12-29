@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 
 import '../cloud/local_stream_proxy.dart';
@@ -10,6 +11,7 @@ import '../models/live_models.dart';
 import '../models/playback_models.dart';
 import '../models/site_config.dart';
 import '../models/vod_item.dart';
+import '../player/torrentio.dart';
 import '../storage/storage_service.dart';
 import '../sync/lan_history_sync.dart';
 import '../update/update_service.dart';
@@ -19,6 +21,7 @@ import '../utils/poster_url_sanitizer.dart';
 import '../utils/title_cleaner.dart';
 import 'catpaw_bundle_host.dart';
 import 'catvod_js_engine.dart';
+import 'cinemeta_service.dart';
 import 'cms_source_engine.dart';
 import 'douban_discovery_engine.dart';
 import 'live_engine.dart';
@@ -51,9 +54,13 @@ class SourceManager extends ChangeNotifier {
     LiveEngine? liveEngine,
     MediaMetaService? mediaMetaService,
     DoubanDiscoveryEngine? doubanDiscoveryEngine,
+    CinemetaService? cinemetaService,
+    TorrentioService? torrentioService,
     PinyinSuggestService? pinyinSuggestService,
     UpdateService? updateService,
-  }) : lanHistorySync = lanHistorySync ?? LanHistorySync(storage),
+  }) : cinemeta = cinemetaService ?? CinemetaService(),
+       torrentio = torrentioService ?? TorrentioService(),
+       lanHistorySync = lanHistorySync ?? LanHistorySync(storage),
        _http = httpClient ?? HttpClient() {
     _cmsEngine = cmsEngine ?? CmsSourceEngine(httpClient: _http);
     _catvodJsEngine = catvodJsEngine ?? CatVodJsEngine(httpClient: _http);
@@ -81,6 +88,8 @@ class SourceManager extends ChangeNotifier {
   }
 
   final StorageService storage;
+  final CinemetaService cinemeta;
+  final TorrentioService torrentio;
   final LanHistorySync lanHistorySync;
   final HttpClient _http;
   late final CmsSourceEngine _cmsEngine;
@@ -137,11 +146,54 @@ class SourceManager extends ChangeNotifier {
 
   List<SiteConfig> get sites => _sites;
 
-  /// Built-in Douban Discovery virtual site pinned #1 followed by all playable sites.
+  static const _cinemetaSite = SiteConfig(
+    key: CinemetaService.siteKey,
+    name: 'Torrentio 发现',
+    type: SiteType.cmsJson,
+    apiUrl: 'https://v3-cinemeta.strem.io',
+  );
+  static const _cinemetaCategories = [
+    VodCategory(typeId: 'movie', typeName: '热门电影'),
+    VodCategory(typeId: 'series', typeName: '热门剧集'),
+  ];
+
+  bool get torrentioEnabled => storage.isInitialized && storage.torrentioEnabled;
+  bool get canSearchVod =>
+      torrentioEnabled || _sites.any((site) => site.enabled && site.searchable);
+  String get torrentioManifest {
+    final configured = storage.torrentioManifest;
+    return configured.isEmpty ? defaultTorrentioManifest : configured;
+  }
+
+  SiteConfig get _defaultDiscovery => torrentioEnabled && _sites.isEmpty &&
+      _multiRepoConfig == null
+      ? _cinemetaSite
+      : DoubanDiscoveryEngine.virtualSite;
+
   List<SiteConfig> get allBrowsableSites => List<SiteConfig>.unmodifiable([
         DoubanDiscoveryEngine.virtualSite,
+        if (torrentioEnabled) _cinemetaSite,
         ..._sites,
       ]);
+
+  Future<void> setTorrentioEnabled(bool enabled) async {
+    if (enabled == torrentioEnabled) return;
+    await storage.setTorrentioEnabled(enabled);
+    if (_disposed) return;
+    _catalogChanged();
+    if (_activeSiteKey == CinemetaService.siteKey ||
+        (enabled && _sites.isEmpty)) {
+      await setActiveSite(_defaultDiscovery.key);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  Future<void> setTorrentioManifest(String value) async {
+    final manifest = value.trim();
+    if (manifest.isNotEmpty) torrentioUri(manifest, 'tt1');
+    await storage.setTorrentioManifest(manifest);
+  }
 
   List<LiveSourceConfig> get liveSources => _liveSources;
   MultiRepoConfig? get multiRepoConfig => _multiRepoConfig;
@@ -184,14 +236,16 @@ class SourceManager extends ChangeNotifier {
   }
 
   SiteConfig? get activeSite {
-    if (_activeSiteKey.isEmpty ||
-        DoubanDiscoveryEngine.isDoubanSiteKey(_activeSiteKey)) {
+    if (_activeSiteKey == CinemetaService.siteKey && torrentioEnabled) {
+      return _cinemetaSite;
+    }
+    if (DoubanDiscoveryEngine.isDoubanSiteKey(_activeSiteKey)) {
       return DoubanDiscoveryEngine.virtualSite;
     }
     for (final s in _sites) {
       if (s.key == _activeSiteKey && s.enabled) return s;
     }
-    return DoubanDiscoveryEngine.virtualSite;
+    return _defaultDiscovery;
   }
 
   bool _disposed = false;
@@ -222,7 +276,8 @@ class SourceManager extends ChangeNotifier {
     _sites = List.unmodifiable(_sortSitesByOrder(
       storage
           .getSites()
-          .where((s) => !DoubanDiscoveryEngine.isDoubanSiteKey(s.key))
+          .where((s) => !DoubanDiscoveryEngine.isDoubanSiteKey(s.key) &&
+              s.key != CinemetaService.siteKey)
           .toList(),
     ));
     _liveSources = List.unmodifiable(storage.getLiveSources());
@@ -230,7 +285,7 @@ class SourceManager extends ChangeNotifier {
     _multiRepoConfig = _freezeManifest(storage.getMultiRepoConfig());
     _activeSiteKey = storage.activeSiteKey;
     if (_activeSiteKey.isEmpty) {
-      _activeSiteKey = DoubanDiscoveryEngine.siteKey;
+      _activeSiteKey = _defaultDiscovery.key;
     }
 
     _written = _snapshot;
@@ -519,6 +574,7 @@ class SourceManager extends ChangeNotifier {
     _sites = List.unmodifiable(updated);
     _catalogChanged();
     if (DoubanDiscoveryEngine.isDoubanSiteKey(_activeSiteKey) ||
+        _activeSiteKey == CinemetaService.siteKey ||
         _activeSiteKey.isEmpty) {
       _activeSiteKey = site.key;
     }
@@ -668,10 +724,11 @@ class SourceManager extends ChangeNotifier {
     _catalogChanged();
     if (_activeSiteKey == siteKey) {
       _activeSiteKey =
-          _sites.isNotEmpty ? _sites.first.key : DoubanDiscoveryEngine.siteKey;
+          _sites.isNotEmpty ? _sites.first.key : _defaultDiscovery.key;
       _resetHome();
     }
     await _publish(
+        scheduleHome: _sites.isEmpty && torrentioEnabled,
         cleanup: _catvodJsEngine.stopUnusedCatPawBundles(
             keepBundleUrls: _extractCatPawBundleUrls(_sites)));
   }
@@ -761,6 +818,44 @@ class SourceManager extends ChangeNotifier {
   Future<HomePageData?> _cachedHome(SiteConfig site) =>
       storage.readHomeSnapshot(site.key, sourceId: _owner(site));
 
+  Future<List<CinemetaTitle>> searchCinemeta(
+    String query, {
+    CancelToken? cancelToken,
+  }) => _loadCinemeta(query: query, cancelToken: cancelToken);
+
+  Future<List<CinemetaTitle>> _loadCinemeta({
+    String query = '',
+    CancelToken? cancelToken,
+  }) async {
+    Object? error;
+    Future<List<CinemetaTitle>> load(bool series) async {
+      try {
+        if (RegExp(r'^tt[0-9]+$').hasMatch(query)) {
+          final title = await cinemeta.detail(
+            query, series: series, cancelToken: cancelToken,
+          );
+          return [?title];
+        }
+        return await cinemeta.catalog(
+          series: series,
+          query: query,
+          cancelToken: cancelToken,
+        );
+      } catch (e) {
+        error = e;
+        return const [];
+      }
+    }
+    final [movies, shows] = await Future.wait([load(false), load(true)]);
+    if (movies.isEmpty && shows.isEmpty && error != null) throw error!;
+    return [
+      for (var i = 0; i < movies.length || i < shows.length; i++) ...[
+        if (i < movies.length) movies[i],
+        if (i < shows.length) shows[i],
+      ],
+    ];
+  }
+
   Future<HomePageData> loadHome({bool forceRefresh = false}) async {
     final site = activeSite!;
     final request = ++_homeRequest;
@@ -781,6 +876,12 @@ class SourceManager extends ChangeNotifier {
       final HomePageData fresh;
       if (DoubanDiscoveryEngine.isDoubanSiteKey(site.key)) {
         fresh = await _doubanDiscovery.fetchHome();
+      } else if (site.key == CinemetaService.siteKey) {
+        final titles = await _loadCinemeta();
+        fresh = HomePageData(
+          categories: _cinemetaCategories,
+          items: titles.map((title) => title.toVodItem()).toList(),
+        );
       } else if (site.type == SiteType.catvodJs) {
         fresh = await _catvodJsEngine.fetchHome(site);
       } else if (site.type == SiteType.panHtml) {
@@ -814,6 +915,7 @@ class SourceManager extends ChangeNotifier {
   }) async {
     final site = siteOverride ?? activeSite;
     if (site == null) return BrowseFilterSelection.defaultGroups;
+    if (site.key == CinemetaService.siteKey) return const [];
     if (site.type == SiteType.catvodJs &&
         !DoubanDiscoveryEngine.isDoubanSiteKey(site.key)) {
       final groups = _catvodJsEngine.getCategoryFilters(site.key, category.typeId);
@@ -855,6 +957,13 @@ class SourceManager extends ChangeNotifier {
   }) async {
     final site = siteOverride ?? activeSite;
     if (site == null) return const [];
+    if (site.key == CinemetaService.siteKey) {
+      final titles = await cinemeta.catalog(
+        series: typeId == 'series',
+        skip: (page - 1) * 50,
+      );
+      return titles.map((title) => title.toVodItem()).toList();
+    }
     if (DoubanDiscoveryEngine.isDoubanSiteKey(site.key)) {
       return _doubanDiscovery.fetchCategory(
         typeId,
@@ -1105,7 +1214,7 @@ class SourceManager extends ChangeNotifier {
   }
 
   Stream<SearchChunk> _search(String keyword, SearchPosterIndex posters,
-      int concurrency, List<SiteConfig>? sitesOverride) {
+      int concurrency, List<SiteConfig>? sitesOverride, bool includeCinemeta) {
     final kw = keyword.trim();
     if (kw.isEmpty || concurrency < 1) {
       return const Stream<SearchChunk>.empty();
@@ -1124,7 +1233,8 @@ class SourceManager extends ChangeNotifier {
       panFirst: preferPanFirst,
     );
 
-    if (candidates.isEmpty) {
+    final searchBuiltIn = includeCinemeta && torrentioEnabled;
+    if (candidates.isEmpty && !searchBuiltIn) {
       return const Stream<SearchChunk>.empty();
     }
 
@@ -1154,8 +1264,10 @@ class SourceManager extends ChangeNotifier {
 
     final controller = StreamController<SearchChunk>();
     final active = <SearchRequest>{};
+    final cinemetaToken = searchBuiltIn ? CancelToken() : null;
     void stop() {
       _searches.remove(stop);
+      cinemetaToken?.cancel();
       for (final request in active) {
         request.cancel();
       }
@@ -1201,14 +1313,35 @@ class SourceManager extends ChangeNotifier {
       }
     }
 
+    Future<void> builtInSearch(CancelToken token) async {
+      try {
+        final titles = await searchCinemeta(kw, cancelToken: token);
+        if (controller.isClosed) return;
+        controller.add(SearchChunk(
+          siteKey: CinemetaService.siteKey,
+          siteName: CinemetaService.siteName,
+          isPanSite: false,
+          items: posters.add(titles.map((title) => title.toVodItem()).toList()),
+        ));
+      } catch (_) {
+        if (controller.isClosed) return;
+        controller.add(const SearchChunk(
+          siteKey: CinemetaService.siteKey,
+          siteName: CinemetaService.siteName,
+          isPanSite: false,
+          error: 'Cinemeta 查询失败',
+        ));
+      }
+    }
+
     final revision = _catalogRevision;
     controller.onListen = () async {
       if (_disposed || revision != _catalogRevision) return stop();
       _searches.add(stop);
-      await Future.wait(List.generate(
-        concurrency.clamp(1, candidates.length),
-        (_) => worker(),
-      ));
+      await Future.wait([
+        if (cinemetaToken != null) builtInSearch(cinemetaToken),
+        for (var i = 0; i < concurrency && i < candidates.length; i++) worker(),
+      ]);
       if (controller.isClosed) return;
       _searches.remove(stop);
       controller.add(const SearchChunk(
@@ -1446,9 +1579,10 @@ class SourceManager extends ChangeNotifier {
     _multiRepoConfig = null;
     _inspections.clear();
     _subscriptionUrl = '';
-    _activeSiteKey = DoubanDiscoveryEngine.siteKey;
+    _activeSiteKey = _defaultDiscovery.key;
     _resetHome();
-    await _publish(cleanup: _catvodJsEngine.clearCache());
+    await _publish(
+        cleanup: _catvodJsEngine.clearCache(), scheduleHome: torrentioEnabled);
   }
 
   static Set<String> _extractCatPawBundleUrls(Iterable<SiteConfig> sites) {
@@ -1543,7 +1677,8 @@ class SourceManager extends ChangeNotifier {
     Future<void>? cleanup;
     final next = _sortSitesByOrder([
       for (final site in result.sites)
-        if (!DoubanDiscoveryEngine.isDoubanSiteKey(site.key))
+        if (!DoubanDiscoveryEngine.isDoubanSiteKey(site.key) &&
+            site.key != CinemetaService.siteKey)
           if (builtin || !updateMultiRepo)
             site
           else
@@ -1641,8 +1776,9 @@ class SearchPosterIndex {
   final _blocked = <String>{};
 
   Stream<SearchChunk> search(SourceManager manager, String keyword,
-          {int concurrency = 4, List<SiteConfig>? sitesOverride}) =>
-      manager._search(keyword, this, concurrency, sitesOverride);
+          {int concurrency = 4, List<SiteConfig>? sitesOverride,
+          bool includeCinemeta = false}) =>
+      manager._search(keyword, this, concurrency, sitesOverride, includeCinemeta);
 
   bool needsPoster(String key) => _pending.containsKey(key);
 

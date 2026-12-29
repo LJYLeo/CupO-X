@@ -6,129 +6,260 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models/vod_item.dart';
 import '../../core/player/bt_stream.dart';
 import '../../core/player/torrentio.dart';
+import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/utils/title_cleaner.dart';
 import 'player_page.dart';
 
-class TorrentioPage extends StatefulWidget {
-  const TorrentioPage({super.key, required this.vod, required this.manager});
+/// Torrentio sources for one title, alongside the detail page's other routes.
+class TorrentioSources extends StatefulWidget {
+  const TorrentioSources({super.key, required this.vod, required this.manager});
+
   final VodItem vod;
   final SourceManager manager;
+
   @override
-  State<TorrentioPage> createState() => _TorrentioPageState();
+  State<TorrentioSources> createState() => _TorrentioSourcesState();
 }
 
-class _TorrentioPageState extends State<TorrentioPage> {
-  final dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 10),
-      receiveTimeout: const Duration(seconds: 20),
-    ),
-  );
-  final manifest = TextEditingController(
-    text: 'https://torrentio.strem.fun/manifest.json',
-  );
-  final season = TextEditingController(text: '1'),
-      episode = TextEditingController(text: '1');
-  late final query = TextEditingController(
-    text: TitleCleaner.cleanTitle(widget.vod.title),
-  );
-  late bool series = widget.vod.playSources.any((s) => s.episodes.length > 1);
-  List<TorrentSource> sources = [];
-  List<Map> matches = [];
-  String message = '', selected = '';
-  bool busy = false;
-  BtStream? task;
+class _TorrentioSourcesState extends State<TorrentioSources> {
+  late final TextEditingController _query;
+  final _seasonInput = TextEditingController(text: '1');
+  final _episodeInput = TextEditingController(text: '1');
+  final _episodes = <int, List<CinemetaEpisode>>{};
+
+  CinemetaTitle? _title;
+  int? _season;
+  int? _episode;
+  List<CinemetaTitle> _matches = const [];
+  List<TorrentSource> _sources = const [];
+  CancelToken? _lookupRequest;
+  CancelToken? _streamRequest;
+  String _lookupMessage = '';
+  String _streamMessage = '';
+  String _playMessage = '';
+  int _lookup = 0;
+  bool _lookingUp = false;
+  bool _loadingSources = false;
+  BtStream? _task;
+
+  bool get _builtIn => widget.vod.siteKey == CinemetaService.siteKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _query = TextEditingController(
+      text: TitleCleaner.cleanTitle(widget.vod.title),
+    );
+    unawaited(_resolve());
+  }
+
+  @override
+  void didUpdateWidget(covariant TorrentioSources oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_builtIn &&
+        !_lookingUp &&
+        _title == null &&
+        oldWidget.vod.playSources.isEmpty &&
+        widget.vod.playSources.isNotEmpty) {
+      unawaited(_resolve());
+    }
+  }
 
   @override
   void dispose() {
-    dio.close(force: true);
-    for (final field in [query, manifest, season, episode]) {
-      field.dispose();
-    }
-    unawaited(task?.close());
+    _lookup++;
+    _lookupRequest?.cancel();
+    _streamRequest?.cancel();
+    unawaited(_task?.close());
+    _query.dispose();
+    _seasonInput.dispose();
+    _episodeInput.dispose();
     super.dispose();
   }
 
-  void reset() {
-    sources = [];
-    matches = [];
-    message = '';
-    selected = '';
-  }
-
-  Future<void> search([String? id, String? name]) async {
-    final term = query.text.trim();
-    if (busy || term.isEmpty) return;
-    FocusScope.of(context).unfocus();
+  Future<void> _resolve({CinemetaTitle? selected}) async {
+    _lookupRequest?.cancel();
+    final request = _lookupRequest = CancelToken();
+    _streamRequest?.cancel();
+    _streamRequest = null;
+    final revision = ++_lookup;
+    final vod = widget.vod;
+    final term = _builtIn ? vod.id : _query.text.trim();
+    Future<CinemetaTitle?> detail(String id, bool series) => widget
+        .manager
+        .cinemeta
+        .detail(id, series: series, cancelToken: request);
     setState(() {
-      reset();
-      busy = true;
-      message = '正在查询…';
+      _lookingUp = true;
+      _loadingSources = false;
+      _title = null;
+      _matches = const [];
+      _sources = const [];
+      _episodes.clear();
+      _season = null;
+      _episode = null;
+      _lookupMessage = '';
+      _streamMessage = '';
+      _playMessage = '';
     });
+
     try {
-      if (id == null && !RegExp(r'^tt\d+$').hasMatch(term)) {
-        final type = series ? 'series' : 'movie';
-        final uri = Uri.https(
-          'v3-cinemeta.strem.io',
-          '/catalog/$type/top/search=$term.json',
+      CinemetaTitle? candidate = selected;
+      if (candidate == null && RegExp(r'^tt[0-9]+$').hasMatch(term)) {
+        final knownMovie = _builtIn && vod.typeName == '电影';
+        final preferSeries =
+            (_builtIn && vod.typeName == '电视剧') ||
+            vod.playSources.any((source) => source.episodes.length > 1);
+        candidate = knownMovie
+            ? CinemetaTitle(
+                id: term,
+                title: vod.title,
+                posterUrl: vod.posterUrl,
+                description: vod.content,
+                year: vod.year,
+                series: false,
+              )
+            : await detail(term, preferSeries) ??
+                  await detail(term, !preferSeries);
+      } else if (candidate == null && term.isNotEmpty) {
+        final results = await widget.manager.searchCinemeta(
+          term,
+          cancelToken: request,
         );
-        final data = (await dio.getUri<Map>(uri)).data;
-        if (!mounted) return;
-        matches = (data?['metas'] as List? ?? [])
-            .whereType<Map>()
-            .where((m) => RegExp(r'^tt\d+$').hasMatch('${m["id"]}'))
-            .toList();
-        message = matches.isEmpty
-            ? '未匹配到影片，请输入英文原名或 IMDb 编号'
-            : '请选择影片，核对年份和 IMDb 编号';
+        if (!mounted || revision != _lookup) return;
+        final cleanTerm = SourceManager.posterLookupKey(term);
+        final knownYear = RegExp(r'[0-9]{4}').stringMatch(vod.year);
+        final prefersSeries =
+            vod.playSources.any((s) => s.episodes.length > 1) ||
+            RegExp(r'电视剧|剧集').hasMatch(vod.typeName);
+        final prefersMovie = vod.typeName.contains('电影');
+        final exact = results.where(
+          (entry) =>
+              SourceManager.posterLookupKey(entry.title) == cleanTerm &&
+              (knownYear == null || entry.year.startsWith(knownYear)) &&
+              (!prefersSeries || entry.series) &&
+              (!prefersMovie || !entry.series),
+        );
+        if (exact.length == 1) {
+          candidate = exact.single;
+        } else {
+          setState(() {
+            _matches = results;
+            _lookupMessage = results.isEmpty
+                ? '未找到影片。试试英文原名或 IMDb 编号。'
+                : '请选择对应影片。';
+          });
+          return;
+        }
+      }
+      if (!mounted || revision != _lookup) return;
+      if (candidate == null) {
+        setState(() => _lookupMessage = '未找到影片。');
         return;
       }
-      final s = int.tryParse(season.text) ?? 0,
-          e = int.tryParse(episode.text) ?? 0;
-      final uri = torrentioUri(
-        manifest.text.trim(),
-        id ?? term,
-        season: series ? s : null,
-        episode: series ? e : null,
-      );
-      final response = await dio.getUri<Map<String, dynamic>>(uri);
-      if (!mounted) return;
-      sources = TorrentSource.parse(response.data ?? {});
-      selected = '${name ?? term}${series ? " S${s}E$e" : ""}';
-      message = sources.isEmpty
-          ? '未找到 BT 片源，请检查类型、季集或插件配置'
-          : '$selected · ${sources.length} 个片源';
-    } on ArgumentError {
-      message = '请检查 Torrentio 配置地址和季集编号';
+
+      if (candidate.series &&
+          candidate.episodes.isEmpty &&
+          !RegExp(r'^tt[0-9]+$').hasMatch(term)) {
+        candidate = await detail(candidate.id, true) ?? candidate;
+      }
+      if (!mounted || revision != _lookup) return;
+      final title = candidate;
+      final grouped = <int, Map<int, CinemetaEpisode>>{};
+      for (final episode in title.episodes) {
+        grouped.putIfAbsent(episode.season, () => {})[episode.episode] =
+            episode;
+      }
+      setState(() {
+        _title = title;
+        for (final season in grouped.keys.toList()..sort()) {
+          _episodes[season] = grouped[season]!.values.toList()
+            ..sort((a, b) => a.episode.compareTo(b.episode));
+        }
+        _season = _episodes.keys.firstOrNull;
+        _episode = _episodes[_season]?.first.episode;
+      });
+      if (!title.series || _episode != null) unawaited(_loadSources());
     } catch (_) {
-      message = '查询失败，请检查网络或稍后重试';
+      if (mounted && revision == _lookup) {
+        setState(() => _lookupMessage = '影片信息加载失败，请重试。');
+      }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && revision == _lookup) setState(() => _lookingUp = false);
     }
   }
 
-  Future<void> play(TorrentSource source) async {
-    if (busy) return;
-    final stream = BtStream();
+  Future<void> _loadSources() async {
+    final title = _title;
+    if (title == null) return;
+    final season = _season;
+    final episode = _episode;
+    if (title.series && (season == null || episode == null)) return;
+    _streamRequest?.cancel();
+    final request = _streamRequest = CancelToken();
     setState(() {
-      busy = true;
-      task = stream;
-      message = '正在连接 BT 节点，等待种子信息…';
+      _loadingSources = true;
+      _sources = const [];
+      _streamMessage = '';
+      _playMessage = '';
     });
     try {
-      final url = await stream.open(source, series: series);
-      if (!mounted || task != stream) return;
+      final sources = await widget.manager.torrentio.streams(
+        title.id,
+        manifest: widget.manager.torrentioManifest,
+        season: season,
+        episode: episode,
+        cancelToken: request,
+      );
+      if (!mounted || _streamRequest != request) return;
+      setState(() {
+        _sources = sources;
+        if (sources.isEmpty) _streamMessage = 'Torrentio 暂无此影片或剧集的 BT 片源。';
+      });
+    } catch (_) {
+      if (mounted && _streamRequest == request) {
+        setState(() => _streamMessage = 'Torrentio 片源加载失败。');
+      }
+    } finally {
+      if (mounted && _streamRequest == request) {
+        setState(() => _loadingSources = false);
+      }
+    }
+  }
+
+  Future<void> _play(TorrentSource source) async {
+    final title = _title;
+    if (_task != null || _loadingSources || title == null) return;
+    final task = BtStream();
+    final episodeName = title.series ? 'S${_season}E$_episode' : title.title;
+    setState(() {
+      _task = task;
+      _playMessage = '正在连接 BT 节点，获取种子信息…';
+    });
+    try {
+      final url = await task.open(
+        source,
+        series: title.series,
+        onBuffering: () {
+          if (mounted && _task == task) {
+            setState(() => _playMessage = '正在预缓冲视频…');
+          }
+        },
+      );
+      if (!mounted || _task != task) return;
       final item = VodItem(
-        id: source.hash,
+        id: title.id,
         siteKey: '__torrentio',
         siteName: 'Torrentio',
-        title: selected,
-        posterUrl: widget.vod.posterUrl,
+        title: title.title,
+        posterUrl: title.posterUrl.isEmpty
+            ? widget.vod.posterUrl
+            : title.posterUrl,
         playSources: [
           PlaySource(
             name: 'Torrentio',
-            episodes: [PlayEpisode(name: selected, url: url)],
+            episodes: [PlayEpisode(name: episodeName, url: url)],
           ),
         ],
       );
@@ -138,123 +269,201 @@ class _TorrentioPageState extends State<TorrentioPage> {
               PlayerPage.vod(sourceManager: widget.manager, vod: item),
         ),
       );
-      message = selected;
-    } on TimeoutException {
-      message = '等待种子信息超时，请换一个片源';
-    } on FormatException catch (e) {
-      message = e.message;
-    } catch (_) {
-      if (task == stream) message = 'BT 连接失败，请换源或检查设备是否支持';
-    } finally {
-      await stream.close();
-      if (mounted && task == stream) {
-        setState(() {
-          busy = false;
-          task = null;
-        });
+      if (mounted && _task == task) setState(() => _playMessage = '');
+    } on TimeoutException catch (e) {
+      if (mounted && _task == task) {
+        setState(() => _playMessage = '${e.message}，请重试或换源。');
       }
+    } on FormatException catch (e) {
+      if (mounted && _task == task) setState(() => _playMessage = e.message);
+    } catch (_) {
+      if (mounted && _task == task) {
+        setState(() => _playMessage = 'BT 播放启动失败，请重试或换源。');
+      }
+    } finally {
+      await task.close();
+      if (mounted && _task == task) setState(() => _task = null);
     }
   }
 
+  Future<void> _cancelPlayback() async {
+    final task = _task;
+    if (task == null) return;
+    setState(() {
+      _task = null;
+      _playMessage = '';
+    });
+    await task.close();
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Torrentio · BT 播放')),
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          TextField(
-            controller: query,
-            enabled: !busy,
-            onChanged: (_) => setState(reset),
-            onSubmitted: (_) => search(),
-            decoration: const InputDecoration(labelText: '片名或 IMDb 编号（tt…）'),
-          ),
-          SwitchListTile(
+  Widget build(BuildContext context) {
+    final busy = _lookingUp || _task != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_lookingUp || _loadingSources || _task != null)
+          const LinearProgressIndicator(),
+        if (_lookupMessage.isNotEmpty) ...[
+          ListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text(series ? '剧集' : '电影'),
-            value: series,
-            onChanged: busy
-                ? null
-                : (v) => setState(() {
-                    series = v;
-                    reset();
-                  }),
+            title: Text(_lookupMessage),
+            trailing: _builtIn
+                ? TextButton(
+                    onPressed: busy ? null : _resolve,
+                    child: const Text('重试'),
+                  )
+                : null,
           ),
-          if (series)
-            Row(
-              children: [
-                for (final field in [season, episode])
-                  Expanded(
-                    child: TextField(
-                      controller: field,
-                      enabled: !busy,
-                      onChanged: (_) => setState(reset),
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: field == season ? '季' : '集',
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ExpansionTile(
-            title: const Text('Torrentio 配置'),
-            tilePadding: EdgeInsets.zero,
-            children: [
-              TextField(
-                controller: manifest,
-                enabled: !busy,
-                onChanged: (_) => setState(reset),
-                decoration: const InputDecoration(
-                  labelText: 'HTTPS manifest.json 地址（仅本次）',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: busy ? null : () => search(),
-            child: const Text('查询片源'),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Text(
-              '查询会将片名发送到 Cinemeta，影片编号发送到 Torrentio。选择片源后将参与 P2P 下载和上传，可能消耗大量流量和存储空间。仅播放已获授权的内容。',
-            ),
-          ),
-          if (busy) const LinearProgressIndicator(),
-          Text(message),
-          if (task != null)
-            TextButton(
-              onPressed: () async {
-                final current = task;
-                await current?.close();
-                if (mounted && current == task) {
-                  setState(() {
-                    task = null;
-                    busy = false;
-                    message = '已取消';
-                  });
-                }
-              },
-              child: const Text('取消连接'),
-            ),
-          for (final m in matches)
-            ListTile(
-              title: Text('${m["name"]}'),
-              subtitle: Text('${m["releaseInfo"] ?? ""} · ${m["id"]}'),
-              onTap: () => search(m['id'], m['name']),
-            ),
-          for (final source in sources)
-            ListTile(
-              enabled: !busy,
-              leading: const Icon(Icons.play_circle_outline),
-              title: Text(source.label),
-              onTap: () => play(source),
-            ),
         ],
-      ),
-    ),
-  );
+        if (!_builtIn && _title == null && !_lookingUp)
+          TextField(
+            controller: _query,
+            onSubmitted: (_) => _resolve(),
+            decoration: InputDecoration(
+              labelText: '片名或 IMDb 编号',
+              suffixIcon: IconButton(
+                icon: const Icon(Icons.search),
+                tooltip: '匹配影片',
+                onPressed: _resolve,
+              ),
+            ),
+          ),
+        for (final match in _matches)
+          ListTile(
+            enabled: !busy,
+            title: Text(match.title),
+            subtitle: Text('${match.year} · ${match.series ? '剧集' : '电影'}'),
+            onTap: () => _resolve(selected: match),
+          ),
+        if (_title?.series == true) _buildEpisodePicker(busy),
+        if (!_builtIn && _title != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: busy
+                  ? null
+                  : () {
+                      _streamRequest?.cancel();
+                      _streamRequest = null;
+                      setState(() {
+                        _title = null;
+                        _sources = const [];
+                        _streamMessage = _playMessage = _lookupMessage = '';
+                        _loadingSources = false;
+                      });
+                    },
+              child: Text('${_title!.title} · 重新匹配'),
+            ),
+          ),
+        if (_streamMessage.isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(_streamMessage),
+            trailing: TextButton(
+              onPressed: busy ? null : _loadSources,
+              child: const Text('重试'),
+            ),
+          ),
+        if (_playMessage.isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(_playMessage),
+            trailing: _task == null
+                ? null
+                : TextButton(
+                    onPressed: _cancelPlayback,
+                    child: const Text('取消'),
+                  ),
+          ),
+        if (_sources.isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('播放会参与 P2P 下载和上传。请使用已获授权的片源。'),
+          ),
+        for (final source in _sources)
+          ListTile(
+            enabled: !busy,
+            leading: const Icon(Icons.play_circle_outline),
+            title: Text(source.label),
+            onTap: () => _play(source),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildEpisodePicker(bool busy) {
+    if (_episodes.isEmpty) {
+      return Row(
+        children: [
+          for (final (controller, label) in [
+            (_seasonInput, '季'),
+            (_episodeInput, '集'),
+          ])
+            Expanded(
+              child: TextField(
+                controller: controller,
+                enabled: !busy,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(labelText: label),
+              ),
+            ),
+          TextButton(
+            onPressed: busy
+                ? null
+                : () {
+                    final season = int.tryParse(_seasonInput.text.trim()) ?? 0;
+                    final episode =
+                        int.tryParse(_episodeInput.text.trim()) ?? 0;
+                    if (season < 1 || episode < 1) {
+                      setState(() => _streamMessage = '请输入有效的季和集。');
+                      return;
+                    }
+                    _season = season;
+                    _episode = episode;
+                    unawaited(_loadSources());
+                  },
+            child: const Text('查询'),
+          ),
+        ],
+      );
+    }
+    return Wrap(
+      spacing: 16,
+      children: [
+        DropdownButton<int>(
+          value: _season,
+          items: [
+            for (final season in _episodes.keys)
+              DropdownMenuItem(value: season, child: Text('第 $season 季')),
+          ],
+          onChanged: busy
+              ? null
+              : (season) {
+                  if (season == null || season == _season) return;
+                  _season = season;
+                  _episode = _episodes[season]!.first.episode;
+                  unawaited(_loadSources());
+                },
+        ),
+        DropdownButton<int>(
+          value: _episode,
+          items: [
+            for (final episode in _episodes[_season]!)
+              DropdownMenuItem(
+                value: episode.episode,
+                child: Text('第 ${episode.episode} 集'),
+              ),
+          ],
+          onChanged: busy
+              ? null
+              : (episode) {
+                  if (episode == null || episode == _episode) return;
+                  _episode = episode;
+                  unawaited(_loadSources());
+                },
+        ),
+      ],
+    );
+  }
 }

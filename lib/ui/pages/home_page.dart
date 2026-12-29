@@ -136,7 +136,7 @@ class _HomePageState extends State<HomePage> {
     final leftPad = isWide ? 32.0 : 16.0;
     final rightPad = (isWide ? 32.0 : 16.0) + rightInset;
 
-    if (sites.isEmpty && items.isEmpty && !manager.isLoadingHome) {
+    if (!manager.canSearchVod && items.isEmpty && !manager.isLoadingHome) {
       return _buildOnboarding(isWide, viewPadding);
     }
 
@@ -149,6 +149,7 @@ class _HomePageState extends State<HomePage> {
       child: CustomScrollView(
         key: const PageStorageKey('cupo_home_scroll'),
         controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           if (heroItem != null)
             SliverToBoxAdapter(
@@ -189,7 +190,7 @@ class _HomePageState extends State<HomePage> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       const Text(
-                        '欢迎来到 CupO-X 私人影院 · 公开版零内置源，手机扫码 10 秒导源后点片即搜即播',
+                        '可选导入订阅，添加国产影视和网盘片源',
                         style: TextStyle(
                           color: CupoColors.textSecondary,
                           fontSize: 13,
@@ -358,7 +359,7 @@ class _HomePageState extends State<HomePage> {
                         ),
                       ),
                     ),
-                  if (manager.isMultiRepo) ...[
+                  if (manager.isMultiRepo && items.isNotEmpty) ...[
                     const SizedBox(width: 10),
                     CupoFocusPill(
                       key: const ValueKey('home_quick_switch_repo_btn'),
@@ -631,7 +632,7 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 10),
               const Text(
-                '当前尚未导入任何站源（公开版为纯本地空壳播放器）。点击下方「手机扫码导源」10 秒即可通过手机浏览器推送 TVBox JSON 订阅、网盘目录站或 M3U/TXT 直播源，也可扫码绑定夸克 / 百度 / UC 网盘畅享无损 4K 原画硬解播放。',
+                '在设置中启用 Torrentio，或扫码导入影视订阅、网盘目录站及直播源。',
                 style: TextStyle(
                   color: CupoColors.textSecondary,
                   fontSize: 14,

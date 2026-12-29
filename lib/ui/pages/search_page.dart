@@ -105,7 +105,7 @@ class SearchPageState extends State<SearchPage> {
     if (!mounted || !_isTvMode(context)) {
       return false;
     }
-    if (widget.sourceManager.sites.isEmpty) {
+    if (!widget.sourceManager.canSearchVod) {
       if (_emptyQrFocusNode.canRequestFocus && _emptyQrFocusNode.context != null) {
         _emptyQrFocusNode.requestFocus();
         return true;
@@ -417,7 +417,9 @@ class SearchPageState extends State<SearchPage> {
       _publish();
     }
 
-    _searchSub = _posters.search(widget.sourceManager, kw).listen(
+    _searchSub = _posters.search(
+      widget.sourceManager, kw, includeCinemeta: true,
+    ).listen(
       (chunk) {
         if (!mounted || currentSearchSeq != _searchSeq) return;
         if (chunk.completed) return finish();
@@ -613,7 +615,7 @@ class SearchPageState extends State<SearchPage> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'CupO-X 公开版为纯本地空壳播放器，不内置任何影视源。手机连同一 Wi-Fi 扫码 10 秒即可导入 TVBox 订阅、网盘站或苹果 CMS 接口，导入后即可全站聚合搜片。',
+                '在设置中启用 Torrentio，或扫码导入 TVBox 订阅、网盘站及 CMS 接口，即可搜索影视。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: CupoColors.textSecondary,
@@ -652,7 +654,7 @@ class SearchPageState extends State<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.sourceManager.sites.isEmpty) {
+    if (!widget.sourceManager.canSearchVod) {
       return _buildNoSitesOnboarding(context);
     }
     if (_isTvMode(context)) {

@@ -18,7 +18,11 @@ class BtStream {
   final _reads = <int, Completer<Uint8List>>{};
   bool _closed = false;
 
-  Future<String> open(TorrentSource source, {required bool series}) async {
+  Future<String> open(
+    TorrentSource source, {
+    required bool series,
+    void Function()? onBuffering,
+  }) async {
     if (_closed || _active != null) throw StateError('已有 BT 任务');
     _active = this;
     try {
@@ -56,6 +60,8 @@ class BtStream {
               for (final f in files) f.index == chosen.index ? 4 : 0,
             ]);
             handle.setSequentialDownload(true);
+            onBuffering?.call();
+            await _prebuffer(handle, chosen);
             return await _serve(session, handle, chosen);
           }
         }
@@ -66,6 +72,33 @@ class BtStream {
       await close();
       rethrow;
     }
+  }
+
+  Future<void> _prebuffer(TorrentHandle handle, TorrentFileEntry file) async {
+    if (_closed) throw StateError('已取消');
+    const startupBytes = 2 * 1024 * 1024;
+    const pollInterval = Duration(milliseconds: 100);
+    final pieceLength = handle.pieceLength;
+    final firstPiece = file.offset ~/ pieceLength;
+    final lastByte = file.offset + min(startupBytes, file.size) - 1;
+    final lastPiece = lastByte ~/ pieceLength;
+    final pieces = [for (var i = firstPiece; i <= lastPiece; i++) i];
+
+    for (final piece in pieces) {
+      if (!handle.havePiece(piece)) {
+        handle.setPieceDeadline(piece, (piece - firstPiece) * 25);
+      }
+    }
+
+    final clock = Stopwatch()..start();
+    while (!_closed) {
+      if (pieces.every(handle.havePiece)) return;
+      if (clock.elapsed.inSeconds >= 60) {
+        throw TimeoutException('等待视频分片超时');
+      }
+      await Future<void>.delayed(pollInterval);
+    }
+    throw StateError('已取消');
   }
 
   Future<String> _serve(
