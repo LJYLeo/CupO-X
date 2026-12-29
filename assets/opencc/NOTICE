@@ -1,0 +1,5 @@
+OpenCC (Open Chinese Convert), by BYVoid and contributors
+https://github.com/BYVoid/OpenCC/tree/ver.1.1.9/data/dictionary
+TSCharacters.txt and TSPhrases.txt are unmodified OpenCC 1.1.9 data,
+distributed under Apache License 2.0 (see LICENSE).
+CupO-X uses a Dart implementation of the t2s phrase and character lookup.

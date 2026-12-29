@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show sqrt;
 import 'dart:io' show File, FileSystemException, Platform;
 
 import 'package:flutter/foundation.dart'
@@ -19,6 +20,7 @@ import '../../core/models/vod_item.dart';
 import '../../core/player/dovi_p5_shader.dart';
 import '../../core/player/live_channel_navigator.dart';
 import '../../core/player/mpv_error_classifier.dart';
+import '../../core/player/opencc_t2s.dart';
 import '../../core/player/player_device_controls.dart';
 import '../../core/player/subtitle_support.dart';
 import '../../core/player/player_aspect_mode.dart';
@@ -228,9 +230,57 @@ class _PlayerPageState extends State<PlayerPage> {
   String? _activeSubtitleTrackId;
   String? _secondarySubtitleId;
   int _subtitleChoice = 0;
+  String? _convertedId;
+  OpenCcT2s? _converter;
+
+  bool get _showConverted => _converter != null && _convertedId != null &&
+      _convertedId == (_secondarySubtitleId ?? _activeSubtitleTrackId) &&
+      !_userDisabledSubtitles && !_isNativeEdrActive &&
+      _subtitleRenderMode == SubtitleRenderMode.flutterOverlay;
+
+  Future<void> _loadConverter() async {
+    try {
+      final converter = await OpenCcT2s.shared;
+      if (!mounted || _isDisposing) return;
+      setState(() => _converter = converter);
+      _videoKey.currentState?.update(
+        subtitleViewConfiguration: _buildSubtitleViewConfiguration(),
+      );
+    } catch (e) {
+      debugPrint('OpenCC unavailable: ${e.runtimeType}');
+    }
+  }
+
+  Widget _convertedOverlay(Player player) {
+    final config = _buildSubtitleViewConfiguration();
+    final bilingual = _secondarySubtitleId != null;
+    final converter = _converter!;
+    return IgnorePointer(
+      child: LayoutBuilder(builder: (context, bounds) {
+        final scale = sqrt((bounds.maxWidth * bounds.maxHeight / (1920 * 1080)).clamp(0.0, 1.0));
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: config.padding,
+            child: StreamBuilder<List<String>>(
+              stream: player.stream.subtitle,
+              initialData: player.state.subtitle,
+              builder: (_, snapshot) => Text(
+                converter.cue(snapshot.data ?? const [], bilingual: bilingual),
+                style: config.style,
+                textAlign: TextAlign.center,
+                textScaler: TextScaler.linear(scale),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
 
   void _clearBilingual() {
     _subtitleChoice++;
+    _convertedId = null;
     if (_secondarySubtitleId == null) return;
     _secondarySubtitleId = null;
     final platform = _player?.platform;
@@ -250,6 +300,10 @@ class _PlayerPageState extends State<PlayerPage> {
     _userPreferredSubtitleKey = _subtitlePreferenceKey(english);
     _autoSelectedSubOpenToken = _openMediaToken;
     _secondarySubtitleId = chinese;
+    if (SubtitleSupport.canSimplify(_describeSubtitleTrack(
+        _subtitleTracks.firstWhere((t) => t.id == chinese)))) {
+      _convertedId = chinese;
+    }
     try {
       await _applySelectedSubtitleTrack(english, userInitiated: true);
       if (!current()) return;
@@ -419,6 +473,7 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadConverter());
     CrashBlackBox.instance.recordBreadcrumb('PLAYER', 'enter mode=${widget.isLiveMode ? "live" : "vod"}');
     final storage = widget.sourceManager.storage;
     _androidVideoOutputMode = _isAndroid && storage.isInitialized
@@ -703,7 +758,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   SubtitleViewConfiguration _buildSubtitleViewConfiguration() {
     return SubtitleViewConfiguration(
-      visible: _subtitleRenderMode == SubtitleRenderMode.flutterOverlay,
+      visible: _subtitleRenderMode == SubtitleRenderMode.flutterOverlay && !_showConverted,
       style: TextStyle(
         color: Colors.white,
         fontSize: 24 * _subtitleScale,
@@ -825,12 +880,13 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  void _selectSubtitleTrackByUser(SubtitleTrack track) {
+  void _selectSubtitleTrackByUser(SubtitleTrack track, {bool simplify = false}) {
     _clearBilingual();
     _userDisabledSubtitles = false;
-    _userPreferredSubtitleKey = _subtitlePreferenceKey(track);
+    if (simplify) _convertedId = track.id;
+    _userPreferredSubtitleKey = _subtitlePreferenceKey(track) + (simplify ? '|t2s' : '');
     _autoSelectedSubOpenToken = _openMediaToken;
-    final lang = SubtitleSupport.canonicalLanguageTag(language: track.language, title: track.title);
+    final lang = simplify ? 'zh-Hans' : SubtitleSupport.canonicalLanguageTag(language: track.language, title: track.title);
     if (lang.isNotEmpty && widget.sourceManager.storage.isInitialized) {
       unawaited(widget.sourceManager.storage.setPreferredSubtitleLang(lang));
       _preferredSubtitleLang = lang;
@@ -946,7 +1002,9 @@ class _PlayerPageState extends State<PlayerPage> {
     final preferredKey = _userPreferredSubtitleKey;
     if (preferredKey != null && _autoSelectedSubOpenToken != _openMediaToken) {
       for (final t in realTracks) {
-        if (_subtitlePreferenceKey(t) == preferredKey) {
+        final key = _subtitlePreferenceKey(t);
+        if (key == preferredKey || '$key|t2s' == preferredKey) {
+          _convertedId = key == preferredKey ? null : t.id;
           _autoSelectedSubOpenToken = _openMediaToken;
           unawaited(_applySelectedSubtitleTrack(t, userInitiated: false));
           return;
@@ -971,6 +1029,10 @@ class _PlayerPageState extends State<PlayerPage> {
         preferredLanguage: _preferredSubtitleLang,
       );
       if (bestIndex >= 0 && bestIndex < realTracks.length) {
+        _convertedId = _preferredSubtitleLang != 'zh-Hant' &&
+                SubtitleSupport.canSimplify(descriptors[bestIndex])
+            ? realTracks[bestIndex].id
+            : null;
         unawaited(
           _applySelectedSubtitleTrack(
             realTracks[bestIndex],
@@ -1885,6 +1947,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _setSubtitleScale(double scale) {
     _subtitleScale = SubtitleSupport.clampSubtitleScale(scale);
+    if (_showConverted && mounted) setState(() {});
     _setTrackProperty('sub-scale', _subtitleScale.toStringAsFixed(2));
     _videoKey.currentState?.update(
       subtitleViewConfiguration: _buildSubtitleViewConfiguration(),
@@ -1895,6 +1958,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _setSubtitleBottomMargin(double margin) {
     _subtitleBottomMargin = SubtitleSupport.clampSubtitleBottomMargin(margin);
+    if (_showConverted && mounted) setState(() {});
     final pos = SubtitleSupport.subtitleBottomMarginToMpvSubPos(_subtitleBottomMargin);
     _setTrackProperty('sub-pos', pos.toString());
     _videoKey.currentState?.update(
@@ -3962,6 +4026,12 @@ class _PlayerPageState extends State<PlayerPage> {
           ? null
           : _activeSubtitleTrackId ?? _player?.state.track.subtitle.id;
       final next = tracks.indexWhere((t) => t.id == id) + 1;
+      if (next > 0 && !_showConverted && _converter != null &&
+          SubtitleSupport.canSimplify(_describeSubtitleTrack(tracks[next - 1]))) {
+        _selectSubtitleTrackByUser(tracks[next - 1], simplify: true);
+        _showHudHint('简体中文（繁转简）');
+        return true;
+      }
       if (next == tracks.length) {
         _disableSubtitlesByUser();
         _showHudHint('字幕已关闭');
@@ -3984,6 +4054,8 @@ class _PlayerPageState extends State<PlayerPage> {
         : null;
     final dual = pair != null && _secondarySubtitleId == pair.chinese &&
         _activeSubtitleTrackId == pair.english;
+    final convertible = subTracks.where((t) => _converter != null &&
+        !_isNativeEdrActive && SubtitleSupport.canSimplify(_describeSubtitleTrack(t))).toList();
     final activeAudio = player?.state.track.audio;
     final activeSub = player?.state.track.subtitle;
     final effectiveSubId =
@@ -4197,14 +4269,29 @@ class _PlayerPageState extends State<PlayerPage> {
                                   Navigator.of(ctx).pop();
                                 },
                               ),
+                            for (final track in convertible)
+                              CupoFocusPill(
+                                label: convertible.length == 1
+                                    ? '简体中文（繁转简）'
+                                    : '简体中文（繁转简 · #${track.id}）',
+                                selected: !dual && _showConverted && effectiveSubId == track.id,
+                                fontSize: 12.5,
+                                borderRadius: 10,
+                                backgroundColor: CupoColors.surfaceElevated,
+                                onSelect: () {
+                                  if (_isDisposing || !mounted) return;
+                                  _selectSubtitleTrackByUser(track, simplify: true);
+                                  Navigator.of(ctx).pop();
+                                },
+                              ),
                             for (final track in subTracks)
                               CupoFocusPill(
                                 label: _formatSubtitleTrackLabel(track),
-                                selected: !dual && !_userDisabledSubtitles &&
+                                selected: !dual && !_showConverted && !_userDisabledSubtitles &&
                                     effectiveSubId == track.id,
                                 autofocus: !_isNativeEdrActive &&
                                     audioTracks.isEmpty &&
-                                    !dual && !_userDisabledSubtitles &&
+                                    !dual && !_showConverted && !_userDisabledSubtitles &&
                                     effectiveSubId == track.id,
                                 fontSize: 12.5,
                                 borderRadius: 10,
@@ -5014,6 +5101,9 @@ class _PlayerPageState extends State<PlayerPage> {
                             )
                           : const ColoredBox(color: Colors.black)),
                 ),
+
+                if (_showConverted && _player != null && _videoController != null)
+                  _convertedOverlay(_player!),
 
                 // Gesture layer (tap to toggle OSD; double-tap to toggle playback;
                 // mobile/tablet left-half brightness & right-half volume swipe)

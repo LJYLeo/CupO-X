@@ -92,6 +92,12 @@ class ShareSubtitleCandidate {
 /// capability detection, Chinese-first track selection, cloud sibling matching,
 /// and external payload normalization.
 abstract final class SubtitleSupport {
+  static bool canSimplify(SubtitleTrackDescriptor t) =>
+      _traditionalZhRegex.hasMatch('${t.language} ${t.title}') &&
+      !_simplifiedZhRegex.hasMatch('${t.language} ${t.title}') &&
+      !isBitmapSubtitle(codec: t.codec, decoder: t.decoder, isImage: t.isImage,
+          title: t.title, sourceUrl: t.sourceUrl);
+
   /// Pair full dialogue tracks by mpv ID, never by their menu position.
   static ({String english, String chinese})? bilingualPair(
     Iterable<SubtitleTrackDescriptor> tracks,
@@ -114,7 +120,7 @@ abstract final class SubtitleSupport {
         en = t.id;
         enScore = score;
       } else if (tag.startsWith('zh')) {
-        score += tag == 'zh-Hans' ? 20 : tag == 'zh' ? 10 : 0;
+        score += tag == 'zh-Hans' ? 20 : canSimplify(t) ? 10 : 0;
         if (score > zhScore) {
           zh = t.id;
           zhScore = score;
