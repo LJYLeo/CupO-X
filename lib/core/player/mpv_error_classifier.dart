@@ -48,23 +48,29 @@ abstract final class SkipIntroOutroPlanner {
     required int durationMs,
   }) {
     final introMs = introSec * 1000;
-    return introSec > 0 && pendingSeekMs <= 2000 && durationMs > introMs + 15000
+    return introSec > 0 && pendingSeekMs <= introMs && durationMs > introMs + 15000
         ? introMs
         : null;
   }
 
-  static bool shouldTriggerOutroCountdown({
+  static bool shouldSkipOutro({
+    required int introSec,
     required int outroSec,
     required int positionMs,
     required int durationMs,
-    required bool hasNextEpisode,
     required bool alreadyTriggeredForEpisode,
-  }) =>
-      hasNextEpisode &&
-      !alreadyTriggeredForEpisode &&
-      outroSec > 0 &&
-      durationMs > outroSec * 1000 + 15000 &&
-      positionMs >= durationMs - outroSec * 1000;
+  }) {
+    final introMs = introSec * 1000;
+    final outroMs = outroSec * 1000;
+    final contentAndOutroMs = durationMs > introMs + 15000
+        ? durationMs - introMs
+        : durationMs;
+    return !alreadyTriggeredForEpisode &&
+        outroMs > 0 &&
+        contentAndOutroMs > outroMs + 15000 &&
+        positionMs >= durationMs - outroMs &&
+        positionMs < durationMs;
+  }
 }
 
 class NextEpisodePrefetchState<T> {

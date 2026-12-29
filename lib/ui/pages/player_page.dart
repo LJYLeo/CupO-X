@@ -46,6 +46,7 @@ class PlayerPage extends StatefulWidget {
     this.initialRouteIndex = 0,
     this.initialEpisodeIndex = 0,
     this.initialPositionMs = 0,
+    this.initialQualityLabel = '',
     this.onOpenCloudSettings,
     this.onRequestEpisodeSource,
     this.onChangePlaybackSource,
@@ -73,6 +74,7 @@ class PlayerPage extends StatefulWidget {
         initialRouteIndex = 0,
         initialEpisodeIndex = 0,
         initialPositionMs = 0,
+        initialQualityLabel = '',
         onOpenCloudSettings = null,
         onRequestEpisodeSource = null,
         onChangePlaybackSource = null;
@@ -82,6 +84,7 @@ class PlayerPage extends StatefulWidget {
   final int initialRouteIndex;
   final int initialEpisodeIndex;
   final int initialPositionMs;
+  final String initialQualityLabel;
   final VoidCallback? onOpenCloudSettings;
 
   /// Requests playback of another episode outside this player.
@@ -178,6 +181,7 @@ class _PlayerPageState extends State<PlayerPage> {
   late int _routeIndex;
   late int _episodeIndex;
   int _pendingSeekMs = 0;
+  String _preferredQualityLabel = '';
   int _introSkipSec = 0;
   int _outroSkipSec = 0;
   bool _appliedIntroSkipForEpisode = false;
@@ -304,7 +308,7 @@ class _PlayerPageState extends State<PlayerPage> {
   ));
   final _bufferStatus = ValueNotifier((false, ''));
   final _telemetry = ValueNotifier((false, ''));
-  (String, int, int, int, int)? _lastSaved;
+  (String, int, int, int, int, String)? _lastSaved;
 
   bool _isBuffering = false;
   Duration _position = Duration.zero;
@@ -394,6 +398,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _vodRouteFailover.reset(_routeIndex);
     _episodeIndex = widget.initialEpisodeIndex;
     _pendingSeekMs = widget.initialPositionMs;
+    _preferredQualityLabel = widget.initialQualityLabel;
     final key = widget.vod?.vodKey;
     if (key == null) return;
     final settings = widget.sourceManager.storage.getVodSkipSettings(key);
@@ -1199,27 +1204,32 @@ class _PlayerPageState extends State<PlayerPage> {
     if (!widget.isLiveMode &&
         widget.onRequestEpisodeSource == null &&
         !_isResolving &&
-        _hasNextEpisode) {
+        _castDevice == null &&
+        !_isDraggingSlider &&
+        _errorMessage.isEmpty) {
       final ms = pos.inMilliseconds;
       final duration = _duration.inMilliseconds;
+      final hasNextEpisode = _hasNextEpisode;
       if (NextEpisodePrefetchState.shouldStartPrefetch(
         positionMs: ms,
         durationMs: duration,
-        hasNextEpisode: true,
+        hasNextEpisode: hasNextEpisode,
         alreadyStartedForCurrent: _prefetchedNextForCurrentEpisode,
       )) {
         _prefetchedNextForCurrentEpisode = true;
         unawaited(_prefetchNextEpisode());
       }
-      if (SkipIntroOutroPlanner.shouldTriggerOutroCountdown(
+      if (SkipIntroOutroPlanner.shouldSkipOutro(
+        introSec: _introSkipSec,
         outroSec: _outroSkipSec,
         positionMs: ms,
         durationMs: duration,
-        hasNextEpisode: true,
         alreadyTriggeredForEpisode: _triggeredOutroForEpisode,
       )) {
         _triggeredOutroForEpisode = true;
-        _startNextEpisodeCountdown();
+        unawaited(_seekToPosition(_duration, exact: true));
+        _showHudHint('已跳过片尾');
+        if (hasNextEpisode) _startNextEpisodeCountdown();
       }
     }
     if (pos.inMilliseconds > 500) {
@@ -2676,7 +2686,7 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Future<void> _loadCurrentMedia() async {
+  Future<void> _loadCurrentMedia({String? qualityLabel}) async {
     if (_isDisposing || !mounted) return;
     _cancelNextEpisodeCountdown();
     if (widget.isLiveMode) {
@@ -2774,13 +2784,20 @@ class _PlayerPageState extends State<PlayerPage> {
       _externalSubtitles = stream.subtitles;
       _throttleGuard.reset();
 
+      final preferred = (qualityLabel ?? _preferredQualityLabel)
+          .trim()
+          .toLowerCase();
+      final match = preferred.isEmpty
+          ? -1
+          : variants.indexWhere((v) => v.label.trim().toLowerCase() == preferred);
+      final selectedIndex = match < 0 ? 0 : match;
       setState(() {
         _variants = variants;
-        _selectedVariantIndex = 0;
+        _selectedVariantIndex = selectedIndex;
       });
 
       await _openVariantAt(
-        0,
+        selectedIndex,
         seq: seq,
         preservePosition: false,
       );
@@ -3358,6 +3375,9 @@ class _PlayerPageState extends State<PlayerPage> {
       }
       return;
     }
+    final qualityLabel = _variants.isEmpty
+        ? null
+        : _variants[_selectedVariantIndex].label;
     _persistWatchProgress();
     _vodRouteFailover.reset(_routeIndex);
     setState(() {
@@ -3366,7 +3386,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _position = Duration.zero;
       _duration = Duration.zero;
     });
-    _loadCurrentMedia();
+    _loadCurrentMedia(qualityLabel: qualityLabel);
   }
 
   Future<void> _requestEpisodeSource(ValueChanged<int> request, int index) async {
@@ -3404,7 +3424,10 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     final posMs = _position.inMilliseconds;
     final durMs = _duration.inMilliseconds;
-    final progress = (vod.vodKey, _routeIndex, _episodeIndex, posMs, durMs);
+    final qualityLabel = _preferredQualityLabel;
+    final progress = (
+      vod.vodKey, _routeIndex, _episodeIndex, posMs, durMs, qualityLabel,
+    );
     if (periodic && !_isPlaying && progress == _lastSaved) return;
     await widget.sourceManager.storage.upsertWatchHistory(
       WatchHistoryItem(
@@ -3419,6 +3442,7 @@ class _PlayerPageState extends State<PlayerPage> {
         routeIndex: _routeIndex,
         positionMs: posMs,
         durationMs: durMs,
+        qualityLabel: qualityLabel,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       ),
     );
@@ -4253,8 +4277,6 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _skipControls(BuildContext sheetContext) {
-    final storage = widget.sourceManager.storage;
-    final key = widget.vod!.vodKey;
     Widget pill(String label, VoidCallback save) => CupoFocusPill(
       label: label,
       selected: false,
@@ -4269,12 +4291,20 @@ class _PlayerPageState extends State<PlayerPage> {
       spacing: 8,
       runSpacing: 8,
       children: [
-        const Text('片头/片尾跳过', style: TextStyle(color: CupoColors.textSecondary)),
+        const Text('跳过片头片尾', style: TextStyle(color: CupoColors.textSecondary)),
+        CupoFocusPill(
+          label: '按秒设置',
+          selected: false,
+          backgroundColor: CupoColors.surfaceElevated,
+          onSelect: () => unawaited(_editSkipSettings(sheetContext)),
+        ),
         pill(
           _introSkipSec == 0 ? '设片头' : '片头 ${formatPlaybackTime(_introSkipSec * 1000)}',
           () {
-            setState(() => _introSkipSec = _position.inSeconds.clamp(1, 600));
-            unawaited(storage.setVodSkipSettings(key, introSec: _introSkipSec));
+            _saveSkipSettings(
+              introSec: _position.inSeconds.clamp(1, 600),
+              outroSec: _outroSkipSec,
+            );
             _showHudHint('片头 ${formatPlaybackTime(_introSkipSec * 1000)}');
           },
         ),
@@ -4285,20 +4315,95 @@ class _PlayerPageState extends State<PlayerPage> {
               _showHudHint('请等待视频时长加载');
               return;
             }
-            setState(() => _outroSkipSec = (_duration - _position).inSeconds.clamp(1, 600));
-            unawaited(storage.setVodSkipSettings(key, outroSec: _outroSkipSec));
+            _saveSkipSettings(
+              introSec: _introSkipSec,
+              outroSec: (_duration - _position).inSeconds.clamp(1, 600),
+            );
             _showHudHint('片尾 ${formatPlaybackTime(_outroSkipSec * 1000)}');
           },
         ),
         if (_introSkipSec > 0 || _outroSkipSec > 0)
           pill('清除', () {
-            setState(() => _introSkipSec = _outroSkipSec = 0);
-            _cancelNextEpisodeCountdown();
-            unawaited(storage.clearVodSkipSettings(key));
+            _saveSkipSettings(introSec: 0, outroSec: 0);
             _showHudHint('已清除片头片尾设置');
           }),
       ],
     );
+  }
+
+  void _saveSkipSettings({required int introSec, required int outroSec}) {
+    if (outroSec != _outroSkipSec && _triggeredOutroForEpisode) {
+      _triggeredOutroForEpisode = false;
+      if (!_wasCompleted) _cancelNextEpisodeCountdown();
+    }
+    setState(() {
+      _introSkipSec = introSec;
+      _outroSkipSec = outroSec;
+    });
+    unawaited(widget.sourceManager.storage.setVodSkipSettings(
+      widget.vod!.vodKey,
+      introSec: introSec,
+      outroSec: outroSec,
+    ));
+  }
+
+  Future<void> _editSkipSettings(BuildContext sheetContext) async {
+    final formKey = GlobalKey<FormState>();
+    var introSec = _introSkipSec;
+    var outroSec = _outroSkipSec;
+
+    Widget secondsField(String label, int initialValue, ValueChanged<int> onSave) {
+      return TextFormField(
+        initialValue: initialValue.toString(),
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        decoration: InputDecoration(labelText: label, suffixText: '秒'),
+        validator: (value) {
+          final number = int.tryParse(value ?? '');
+          return number != null && number >= 0 && number <= 600
+              ? null
+              : '请输入 0 到 600 之间的整数';
+        },
+        onSaved: (value) => onSave(int.parse(value!)),
+      );
+    }
+
+    final saved = await showDialog<bool>(
+      context: sheetContext,
+      builder: (ctx) => AlertDialog(
+        title: const Text('跳过片头片尾'),
+        scrollable: true,
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              secondsField('片头时长', introSec, (value) => introSec = value),
+              const SizedBox(height: 12),
+              secondsField('片尾时长', outroSec, (value) => outroSec = value),
+              const SizedBox(height: 12),
+              const Text('填 0 秒关闭对应的跳过。'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              final form = formKey.currentState!;
+              if (!form.validate()) return;
+              form.save();
+              Navigator.of(ctx).pop(true);
+            },
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (saved != true || !mounted || !sheetContext.mounted) return;
+    _saveSkipSettings(introSec: introSec, outroSec: outroSec);
+    Navigator.of(sheetContext).pop();
   }
 
   Future<void> _showSpeedSheet() async {
@@ -4370,7 +4475,8 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _showQualityAndRouteSheet() async {
     if (!_canSwitchQualityOrRoute || _isModalSheetOpen) return;
     final routes = widget.vod?.playSources ?? const <PlaySource>[];
-    final hasVariants = _variants.length > 1;
+    final variants = _variants;
+    final hasVariants = variants.length > 1;
     final safeRouteIndex = routes.isEmpty
         ? 0
         : _routeIndex.clamp(0, routes.length - 1);
@@ -4413,12 +4519,12 @@ class _PlayerPageState extends State<PlayerPage> {
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          for (var i = 0; i < _variants.length; i++)
+                          for (var i = 0; i < variants.length; i++)
                             CupoFocusPill(
                               key: ValueKey('player_variant_pill_$i'),
-                              label: _variants[i].useLocalProxy
-                                  ? '${_variants[i].label} · ${(LocalStreamProxy.isPlaylistUrl(_variants[i].url) || _variants[i].isTranscoded) ? '免限速代理' : (_variants[i].mirrorUrls.length > 1 ? '16路加速' : '${_variants[i].isVip == false ? widget.sourceManager.panResolver.streamProxy.effectiveNonVipConcurrencyFor(_variants[i].url) : widget.sourceManager.panResolver.streamProxy.maxConcurrency}路加速')}'
-                                  : _variants[i].label,
+                              label: variants[i].useLocalProxy
+                                  ? '${variants[i].label} · ${(LocalStreamProxy.isPlaylistUrl(variants[i].url) || variants[i].isTranscoded) ? '免限速代理' : (variants[i].mirrorUrls.length > 1 ? '16路加速' : '${variants[i].isVip == false ? widget.sourceManager.panResolver.streamProxy.effectiveNonVipConcurrencyFor(variants[i].url) : widget.sourceManager.panResolver.streamProxy.maxConcurrency}路加速')}'
+                                  : variants[i].label,
                               selected: i == _selectedVariantIndex,
                               autofocus: i == _selectedVariantIndex,
                               fontSize: 12.5,
@@ -4426,9 +4532,13 @@ class _PlayerPageState extends State<PlayerPage> {
                               backgroundColor: CupoColors.surfaceElevated,
                               onSelect: () {
                                 Navigator.of(ctx).pop();
-                                if (!mounted || i == _selectedVariantIndex) {
+                                if (!mounted || _isDisposing ||
+                                    !identical(variants, _variants)) {
                                   return;
                                 }
+                                _preferredQualityLabel = variants[i].label;
+                                unawaited(_persistWatchProgress());
+                                if (i == _selectedVariantIndex) return;
                                 unawaited(
                                   _openVariantAt(i, preservePosition: true),
                                 );
@@ -4846,7 +4956,6 @@ class _PlayerPageState extends State<PlayerPage> {
     final cast = _castDevice;
     if (cast == null) _syncErrorFocusTransition();
     final interceptRelay = cast != null && _castMode.requiresForeground;
-    final screenW = MediaQuery.sizeOf(context).width;
     final errorVisible = _errorMessage.isNotEmpty;
     final isMobileTouch = CupoDeviceProfile.isMobileTouch(context);
     final interceptBackToHideOsd =
@@ -4906,7 +5015,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           : const ColoredBox(color: Colors.black)),
                 ),
 
-                // Gesture layer (tap to toggle OSD; double-tap left/center/right;
+                // Gesture layer (tap to toggle OSD; double-tap to toggle playback;
                 // mobile/tablet left-half brightness & right-half volume swipe)
                 Positioned.fill(
                   child: PlayerTouchGestureLayer.realtime(
@@ -4921,16 +5030,9 @@ class _PlayerPageState extends State<PlayerPage> {
                       unawaited(_applyPlaybackRate(_speedBeforeLongPress ?? _speed));
                       _speedBeforeLongPress = null;
                     },
-                    onDoubleTapDown: (details) {
-                      final dx = details.localPosition.dx;
-                      if (dx < screenW * 0.32) {
-                        _seekRelative(-10);
-                      } else if (dx > screenW * 0.68) {
-                        _seekRelative(10);
-                      } else {
-                        unawaited(_togglePlayOrPause());
-                        _showHudHint(_isPlaying ? '暂停' : '播放');
-                      }
+                    onDoubleTapDown: (_) {
+                      unawaited(_togglePlayOrPause());
+                      _showHudHint(_isPlaying ? '暂停' : '播放');
                     },
                     allowHorizontalSeek: !widget.isLiveMode,
                     readProgress: () => (_position, _duration),

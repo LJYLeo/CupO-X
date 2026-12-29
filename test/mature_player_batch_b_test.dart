@@ -55,6 +55,8 @@ const _vod = VodItem(
 class _TestMpv extends Fake implements mk.NativePlayer {
   final pendingSeek = Completer<void>();
   int chapterReads = 0;
+  int playPauseCalls = 0;
+  final commands = <List<String>>[];
   final fallbackSeeks = <Duration>[];
 
   @override
@@ -74,7 +76,15 @@ class _TestMpv extends Fake implements mk.NativePlayer {
   Future<void> command(
     List<String> command, {
     bool waitForInitialization = true,
-  }) => pendingSeek.future;
+  }) {
+    commands.add(command);
+    return pendingSeek.future;
+  }
+
+  @override
+  Future<void> playOrPause({bool notify = true, bool synchronized = true}) async {
+    playPauseCalls++;
+  }
 
   @override
   Future<void> seek(Duration duration, {bool synchronized = true}) async {
@@ -95,7 +105,8 @@ class _TestMpv extends Fake implements mk.NativePlayer {
 }
 
 class _OfflineSource extends SourceManager {
-  _OfflineSource({required super.storage});
+  _OfflineSource({required super.storage, this.variants = const {}});
+  final Map<String, List<StreamVariant>> variants;
   final calls = <String>[];
   bool failPrefetch = false;
 
@@ -107,7 +118,10 @@ class _OfflineSource extends SourceManager {
   }) async {
     calls.add(episode.url);
     if (failPrefetch && calls.length == 2) throw const HttpException('offline');
-    return PlayableStream(url: 'file:///${episode.url}.mp4');
+    return PlayableStream(
+      url: 'file:///${episode.url}.mp4',
+      variants: variants[episode.url] ?? const [],
+    );
   }
 }
 
@@ -154,7 +168,7 @@ void main() {
     expect(storage.getVodSkipSettings('b'), (introSec: 25, outroSec: 600));
   });
 
-  test('intro respects resume and short clips, outro fires once for a following episode', () {
+  test('intro respects resume and outro leaves room for content', () {
     int? intro(int pending, int duration) =>
         SkipIntroOutroPlanner.resolveAutoIntroSeekMs(
           introSec: 45,
@@ -162,20 +176,22 @@ void main() {
           durationMs: duration,
         );
     expect(intro(2000, 60001), 45000);
+    expect(intro(35000, 180000), 45000);
     expect(intro(70000, 180000), isNull);
     expect(intro(0, 60000), isNull);
-    bool outro(int pos, {bool next = true, bool done = false}) =>
-        SkipIntroOutroPlanner.shouldTriggerOutroCountdown(
+    bool outro(int pos, {int introSec = 0, bool done = false}) =>
+        SkipIntroOutroPlanner.shouldSkipOutro(
+          introSec: introSec,
           outroSec: 20,
           positionMs: pos,
           durationMs: 90000,
-          hasNextEpisode: next,
           alreadyTriggeredForEpisode: done,
         );
     expect(outro(69999), isFalse);
     expect(outro(70000), isTrue);
     expect(outro(80000, done: true), isFalse);
-    expect(outro(90000, next: false), isFalse);
+    expect(outro(90000), isFalse);
+    expect(outro(70000, introSec: 55), isFalse);
   });
 
   testWidgets(
@@ -499,6 +515,34 @@ void main() {
   );
 
   testWidgets(
+    'double tap toggles playback across the video',
+    (tester) async {
+      await _showPlayer(
+        tester,
+        PlayerPage.vod(
+          sourceManager: _OfflineSource(storage: await _storage()),
+          vod: _vod,
+          testDisableNativePlayer: true,
+        ),
+      );
+      final mpv = _TestMpv();
+      PlayerPage.debugPlayback(
+        tester.state(find.byType(PlayerPage)),
+        player: mk.Player(platformPlayer: mpv),
+      );
+      for (final x in [144.0, 720.0, 1296.0]) {
+        await tester.tapAt(Offset(x, 450));
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.tapAt(Offset(x, 450));
+        await tester.pump(const Duration(milliseconds: 350));
+      }
+      expect(mpv.playPauseCalls, 3);
+      expect(mpv.commands, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'intro decision survives duration updates and desktop controls change speed and delay',
     (tester) async {
       final storage = await _storage();
@@ -566,6 +610,55 @@ void main() {
       await tester.tap(find.text('设片尾'));
       await tester.pumpAndSettle();
       expect(storage.getVodSkipSettings(_vod.vodKey).outroSec, 31);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'entering skip seconds saves both values and skips the final episode outro',
+    (tester) async {
+      final storage = await _storage();
+      await _showPlayer(
+        tester,
+        PlayerPage.vod(
+          sourceManager: _OfflineSource(storage: storage),
+          vod: _vod,
+          initialEpisodeIndex: 1,
+          testDisableNativePlayer: true,
+        ),
+      );
+      await tester.tap(find.text('1.0x'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('按秒设置'));
+      await tester.pumpAndSettle();
+      final fields = find.byType(TextFormField);
+      await tester.enterText(fields.at(0), '24');
+      await tester.enterText(fields.at(1), '601');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('请输入 0 到 600 之间的整数'), findsOneWidget);
+      await tester.enterText(fields.at(1), '17');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(storage.getVodSkipSettings(_vod.vodKey), (introSec: 24, outroSec: 17));
+
+      final mpv = _TestMpv();
+      final state = tester.state<State<PlayerPage>>(find.byType(PlayerPage));
+      PlayerPage.debugPlayback(state, duration: const Duration(minutes: 5));
+      PlayerPage.debugPlayback(
+        state,
+        player: mk.Player(platformPlayer: mpv),
+        position: const Duration(seconds: 282),
+      );
+      expect(mpv.commands, isEmpty);
+      PlayerPage.debugPlayback(state, position: const Duration(seconds: 283));
+      PlayerPage.debugPlayback(state, position: const Duration(seconds: 284));
+      await tester.pump();
+      expect(mpv.commands, [
+        MpvNativeConfig.buildSeekCommand(const Duration(minutes: 5), exact: true),
+      ]);
+      expect(find.text('已跳过片尾'), findsOneWidget);
+      mpv.pendingSeek.complete();
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -664,6 +757,76 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('watch history and prefetched auto-next restore quality by label', (tester) async {
+    final storage = await _storage();
+    final manager = _OfflineSource(storage: storage, variants: const {
+      'one': [
+        StreamVariant(label: '4K', url: 'file:///one-4k.mp4'),
+        StreamVariant(label: '1080P', url: 'file:///one-1080.mp4'),
+      ],
+      'two': [
+        StreamVariant(label: '1080P', url: 'file:///two-1080.mp4'),
+        StreamVariant(label: '4K', url: 'file:///two-4k.mp4'),
+        StreamVariant(label: '720P', url: 'file:///two-720.mp4'),
+      ],
+    });
+    await _showPlayer(
+      tester,
+      PlayerPage.vod(
+        sourceManager: manager,
+        vod: _vod,
+        initialQualityLabel: '已下线的清晰度',
+        testDisableNativePlayer: true,
+      ),
+    );
+    expect(find.text('4K'), findsOneWidget);
+    PlayerPage.debugPlayback(
+      tester.state(find.byType(PlayerPage)),
+      duration: const Duration(minutes: 5),
+      position: const Duration(seconds: 30),
+    );
+    await tester.pump();
+    await tester.tap(find.text('4K'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('player_variant_pill_1')));
+    await tester.pumpAndSettle();
+    expect(find.text('1080P'), findsOneWidget);
+    final history = storage.findWatchHistory(_vod.siteKey, _vod.id)!;
+    expect(history.qualityLabel, '1080P');
+    expect(history.positionMs, 30000);
+    expect(WatchHistoryItem.fromLan(history.toJson()).qualityLabel, '1080P');
+    expect(WatchHistoryItem.fromJson(history.toJson()..remove('qualityLabel')).qualityLabel, '');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(MaterialApp(
+      theme: CupoTheme.build(),
+      home: PlayerPage.vod(
+        sourceManager: manager,
+        vod: _vod,
+        initialPositionMs: history.positionMs,
+        initialQualityLabel: history.qualityLabel,
+        testDisableNativePlayer: true,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('1080P'), findsOneWidget);
+    final state = tester.state<State<PlayerPage>>(find.byType(PlayerPage));
+    PlayerPage.debugPlayback(
+      state,
+      duration: const Duration(minutes: 5),
+      position: const Duration(seconds: 240),
+    );
+    await tester.pump();
+    expect(manager.calls, ['one', 'one', 'two']);
+    PlayerPage.debugPlayback(state, completed: true);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('离线 · 第二集'), findsOneWidget);
+    expect(find.text('1080P'), findsOneWidget);
+    expect(manager.calls, ['one', 'one', 'two']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   for (final error in [true, false]) {
     testWidgets('live digits respect ${error ? "error card" : "OSD"} focus', (

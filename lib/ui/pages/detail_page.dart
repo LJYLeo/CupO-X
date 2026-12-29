@@ -473,6 +473,7 @@ class _DetailPageState extends State<DetailPage> {
             initialRouteIndex: routeIndex,
             initialEpisodeIndex: episodeIndex,
             initialPositionMs: positionMs,
+            initialQualityLabel: _history?.qualityLabel ?? '',
             onOpenCloudSettings: () {
               Navigator.of(context).maybePop();
               widget.onOpenCloudSettings?.call();

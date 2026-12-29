@@ -714,6 +714,7 @@ class _CupoShellState extends State<CupoShell> with WidgetsBindingObserver {
             initialRouteIndex: history?.routeIndex ?? 0,
             initialEpisodeIndex: history?.episodeIndex ?? 0,
             initialPositionMs: history?.positionMs ?? 0,
+            initialQualityLabel: history?.qualityLabel ?? '',
             onOpenCloudSettings: () =>
                 _selectTab(5, closeRail: true, focusContent: true),
           ),

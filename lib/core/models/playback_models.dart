@@ -230,6 +230,7 @@ class WatchHistoryItem {
     this.routeIndex = 0,
     this.positionMs = 0,
     this.durationMs = 0,
+    this.qualityLabel = '',
     required this.updatedAt,
   });
 
@@ -244,6 +245,7 @@ class WatchHistoryItem {
   final int routeIndex;
   final int positionMs;
   final int durationMs;
+  final String qualityLabel;
   final int updatedAt;
 
   double get progress {
@@ -263,6 +265,7 @@ class WatchHistoryItem {
     int? routeIndex,
     int? positionMs,
     int? durationMs,
+    String? qualityLabel,
     int? updatedAt,
   }) {
     return WatchHistoryItem(
@@ -277,6 +280,7 @@ class WatchHistoryItem {
       routeIndex: routeIndex ?? this.routeIndex,
       positionMs: positionMs ?? this.positionMs,
       durationMs: durationMs ?? this.durationMs,
+      qualityLabel: qualityLabel ?? this.qualityLabel,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
@@ -293,6 +297,7 @@ class WatchHistoryItem {
         'routeIndex': routeIndex,
         'positionMs': positionMs,
         'durationMs': durationMs,
+        if (qualityLabel.isNotEmpty) 'qualityLabel': qualityLabel,
         'updatedAt': updatedAt,
       };
 
@@ -362,6 +367,7 @@ class WatchHistoryItem {
         routeIndex: route,
         positionMs: position,
         durationMs: duration,
+        qualityLabel: _readQualityLabel(row['qualityLabel']),
         updatedAt: updated,
       );
     }
@@ -388,11 +394,14 @@ class WatchHistoryItem {
           json['positionMs'] is num ? (json['positionMs'] as num).toInt() : 0,
       durationMs:
           json['durationMs'] is num ? (json['durationMs'] as num).toInt() : 0,
+      qualityLabel: _readQualityLabel(json['qualityLabel']),
       updatedAt: json['updatedAt'] is num
           ? (json['updatedAt'] as num).toInt()
           : 0,
     );
   }
+
+  static String _readQualityLabel(Object? value) => value is String ? value : '';
 }
 
 class FavoriteItem {
