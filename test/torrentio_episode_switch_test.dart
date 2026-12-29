@@ -114,15 +114,17 @@ void main() {
                 vod: title.toVodItem(),
                 manager: manager,
                 createBtStream: () => _TestBtStream(events),
-                buildPlayer: (vod, index, requestSource, changeSource) =>
-                    PlayerPage.vod(
-                      sourceManager: manager,
-                      vod: vod,
-                      initialEpisodeIndex: index,
-                      onRequestEpisodeSource: requestSource,
-                      onChangePlaybackSource: changeSource,
-                      testDisableNativePlayer: true,
-                    ),
+                buildPlayer:
+                    (vod, index, requestSource, changeSource, resumeMs) =>
+                        PlayerPage.vod(
+                          sourceManager: manager,
+                          vod: vod,
+                          initialEpisodeIndex: index,
+                          onRequestEpisodeSource: requestSource,
+                          initialPositionMs: resumeMs,
+                          onChangePlaybackSource: changeSource,
+                          testDisableNativePlayer: true,
+                        ),
               ),
             ),
           ),
@@ -162,10 +164,15 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('S01E02 · 片源'), findsOneWidget);
+      PlayerPage.debugPlayback(
+        tester.state(find.byType(PlayerPage)),
+        position: const Duration(minutes: 25, seconds: 36),
+      );
       await tester.tap(find.text('Episode Two 1080p'));
       await tester.pumpAndSettle();
       final player = tester.widget<PlayerPage>(find.byType(PlayerPage));
       expect(player.initialEpisodeIndex, 1);
+      expect(player.initialPositionMs, 1536000);
       expect(events, [
         '1',
         'open Pilot 1080p',
@@ -175,6 +182,14 @@ void main() {
         'close',
         'open Episode Two 1080p',
       ]);
+      await tester.tap(find.byKey(const ValueKey('player_osd_drawer_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('S1E1'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<PlayerPage>(find.byType(PlayerPage)).initialPositionMs,
+        0,
+      );
       await tester.pumpWidget(const SizedBox());
     },
   );

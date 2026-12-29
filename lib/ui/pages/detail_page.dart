@@ -9,11 +9,13 @@ import '../../core/models/playback_models.dart';
 import '../../core/models/vod_item.dart';
 import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/source_manager.dart';
+import '../../core/sources/subscription_match.dart';
 import '../../core/utils/title_cleaner.dart';
 import '../theme/cupo_theme.dart';
 import '../widgets/cinema_backdrop.dart';
 import '../widgets/episode_picker_widgets.dart';
 import '../widgets/tv_focusable.dart';
+import '../widgets/subscription_matches.dart';
 import 'player_page.dart';
 import 'torrentio_page.dart';
 
@@ -315,9 +317,13 @@ class _DetailPageState extends State<DetailPage> {
   int _selectedChunkIndex = 0;
   bool _selectedCinemeta = false;
   bool _openedCinemeta = false;
+  VodItem? _subscription;
+  VodItem get _routeVod => _subscription ?? _vod;
+  int _requestId = 0;
+  String? _pendingKey;
   bool get _isCinemeta => _vod.siteKey == CinemetaService.siteKey;
   bool get _showCinemeta =>
-      widget.sourceManager.torrentioEnabled && (_isCinemeta || _selectedCinemeta);
+      widget.sourceManager.torrentioEnabled && ((_isCinemeta && _subscription == null) || _selectedCinemeta);
 
   @override
   void initState() {
@@ -329,11 +335,44 @@ class _DetailPageState extends State<DetailPage> {
 
   void _refreshLocalState() {
     final storage = widget.sourceManager.storage;
-    _history = storage.findWatchHistory(_vod.siteKey, _vod.id);
+    _history = storage.findWatchHistory(_routeVod.siteKey, _routeVod.id);
     _isFavorite = storage.isFavorite(_vod.siteKey, _vod.id);
-    if (_history != null && _vod.playSources.isNotEmpty) {
+    if (_history != null && _routeVod.playSources.isNotEmpty) {
       _selectedRouteIndex =
-          _history!.routeIndex.clamp(0, _vod.playSources.length - 1);
+          _history!.routeIndex.clamp(0, _routeVod.playSources.length - 1);
+    }
+  }
+
+  Future<void> _chooseSubscription(VodItem hit) async {
+    if (_pendingKey == hit.vodKey || _isOpeningPlayer) return;
+    final request = ++_requestId;
+    setState(() => _pendingKey = hit.vodKey);
+    try {
+      final detail = await widget.sourceManager.loadDetail(hit);
+      if (!mounted || request != _requestId || ModalRoute.of(context)?.isCurrent == false) return;
+      if (subscriptionMatch(_vod, detail, query: widget.searchQuery) == null ||
+          !detail.playSources.any((route) => route.episodes.isNotEmpty)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('站源详情不匹配或暂无可播放线路，请换源')),
+        );
+        return;
+      }
+      setState(() {
+        _subscription = _withOrderedRoutes(detail);
+        _selectedCinemeta = false;
+        _selectedRouteIndex = 0;
+        _selectedChunkIndex = 0;
+        _reversedOrder = false;
+        _refreshLocalState();
+      });
+    } catch (_) {
+      if (mounted && request == _requestId) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('订阅线路加载失败，请重试或换源')),
+        );
+      }
+    } finally {
+      if (mounted && request == _requestId) setState(() => _pendingKey = null);
     }
   }
 
@@ -370,9 +409,9 @@ class _DetailPageState extends State<DetailPage> {
         _vod = detailed;
         _isLoadingDetail = false;
         _detailError = '';
-        if (_history != null && _vod.playSources.isNotEmpty) {
+        if (_history != null && _routeVod.playSources.isNotEmpty) {
           _selectedRouteIndex =
-              _history!.routeIndex.clamp(0, _vod.playSources.length - 1);
+              _history!.routeIndex.clamp(0, _routeVod.playSources.length - 1);
         } else {
           _selectedRouteIndex = 0;
         }
@@ -414,9 +453,13 @@ class _DetailPageState extends State<DetailPage> {
     int positionMs = 0,
   }) async {
     if (_isOpeningPlayer) return;
+    if (_pendingKey != null) {
+      _requestId++;
+      setState(() => _pendingKey = null);
+    }
     _isOpeningPlayer = true;
     try {
-      if (_vod.playSources.isEmpty) {
+      if (_routeVod.playSources.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('当前影片暂无可播放线路')),
         );
@@ -426,7 +469,7 @@ class _DetailPageState extends State<DetailPage> {
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage.vod(
             sourceManager: widget.sourceManager,
-            vod: _vod,
+            vod: _routeVod,
             initialRouteIndex: routeIndex,
             initialEpisodeIndex: episodeIndex,
             initialPositionMs: positionMs,
@@ -540,8 +583,8 @@ class _DetailPageState extends State<DetailPage> {
     final cleanDirector = TitleCleaner.cleanPeopleList(_vod.director);
     final cleanActor = TitleCleaner.cleanPeopleList(_vod.actor);
 
-    final activeSource = _vod.playSources.isNotEmpty
-        ? _vod.playSources[_selectedRouteIndex.clamp(0, _vod.playSources.length - 1)]
+    final activeSource = _routeVod.playSources.isNotEmpty
+        ? _routeVod.playSources[_selectedRouteIndex.clamp(0, _routeVod.playSources.length - 1)]
         : null;
 
     return CallbackShortcuts(
@@ -816,7 +859,7 @@ class _DetailPageState extends State<DetailPage> {
       spacing: 12,
       runSpacing: 10,
       children: [
-        if (!_isCinemeta && !_showCinemeta)
+        if (!_showCinemeta)
           FilledButton.icon(
             autofocus: true,
             onPressed: () {
@@ -851,7 +894,7 @@ class _DetailPageState extends State<DetailPage> {
           icon: const Icon(Icons.search_rounded, size: 18),
           label: const Text('搜同名'),
         ),
-        if (!_isCinemeta && !_showCinemeta)
+        if (!_showCinemeta)
           OutlinedButton.icon(
             onPressed: () => setState(() => _reversedOrder = !_reversedOrder),
             icon: const Icon(Icons.swap_vert_rounded, size: 18),
@@ -864,7 +907,7 @@ class _DetailPageState extends State<DetailPage> {
   Widget _buildPlaybackRoutes(PlaySource? activeSource) {
     final hasCinemeta = widget.sourceManager.torrentioEnabled;
     final showCinemeta = _showCinemeta;
-    if (_vod.playSources.isEmpty && !hasCinemeta) {
+    if (_routeVod.playSources.isEmpty && !hasCinemeta) {
       return _isCinemeta
           ? const SizedBox.shrink()
           : _buildSubscriptionEpisodes(activeSource);
@@ -882,7 +925,7 @@ class _DetailPageState extends State<DetailPage> {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            if (_isLoadingDetail && _vod.playSources.isNotEmpty) ...[
+            if (_isLoadingDetail && _routeVod.playSources.isNotEmpty) ...[
               const SizedBox(width: 10),
               const SizedBox(
                 width: 14,
@@ -896,19 +939,30 @@ class _DetailPageState extends State<DetailPage> {
           ],
         ),
         const SizedBox(height: 10),
+        if (_isCinemeta && widget.sourceManager.sites.any((s) => s.enabled && s.searchable))
+          SubscriptionMatches(
+            manager: widget.sourceManager,
+            title: _vod,
+            query: widget.searchQuery,
+            selectedKey: showCinemeta ? null : _subscription?.vodKey,
+            onSelect: _chooseSubscription,
+          ),
+        if (_pendingKey != null) const LinearProgressIndicator(),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
             children: [
-              for (var i = 0; i < _vod.playSources.length; i++) ...[
+              for (var i = 0; i < _routeVod.playSources.length; i++) ...[
                 if (i > 0) const SizedBox(width: 10),
                 CupoFocusPill(
                   key: ValueKey('detail_route_$i'),
-                  label: _buildRoutePillLabel(_vod.playSources[i]),
+                  label: _buildRoutePillLabel(_routeVod.playSources[i]),
                   selected: !showCinemeta && i == _selectedRouteIndex,
                   autoSelectOnFocus: true,
                   onSelect: () => setState(() {
+                    _requestId++;
+                    _pendingKey = null;
                     _selectedCinemeta = false;
                     _selectedRouteIndex = i;
                     _selectedChunkIndex = 0;
@@ -916,13 +970,15 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ],
               if (hasCinemeta) ...[
-                if (_vod.playSources.isNotEmpty) const SizedBox(width: 10),
+                if (_routeVod.playSources.isNotEmpty) const SizedBox(width: 10),
                 CupoFocusPill(
                   key: const ValueKey('detail_route_cinemeta'),
                   label: CinemetaService.siteName,
                   selected: showCinemeta,
-                  autoSelectOnFocus: _vod.playSources.isNotEmpty,
+                  autoSelectOnFocus: _routeVod.playSources.isNotEmpty,
                   onSelect: () => setState(() {
+                    _requestId++;
+                    _pendingKey = null;
                     _selectedCinemeta = true;
                     _openedCinemeta = true;
                   }),
@@ -950,14 +1006,14 @@ class _DetailPageState extends State<DetailPage> {
                         : (title) => setState(() => _matchedCinemetaTitle = title),
                   ),
           ),
-        if (!showCinemeta && !_isCinemeta)
+        if (!showCinemeta)
           _buildSubscriptionEpisodes(activeSource),
       ],
     );
   }
 
   Widget _buildSubscriptionEpisodes(PlaySource? activeSource) {
-    if (_isLoadingDetail && _vod.playSources.isEmpty) {
+    if (_isLoadingDetail && _routeVod.playSources.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 28),
         child: Row(
@@ -980,7 +1036,7 @@ class _DetailPageState extends State<DetailPage> {
       );
     }
 
-    if (_vod.playSources.isEmpty || activeSource == null) {
+    if (_routeVod.playSources.isEmpty || activeSource == null) {
       final msg = _detailError.isNotEmpty
           ? _detailError
           : '当前站点未解析到可播放线路，可重试加载或点击「搜同名」切换其他站源。';

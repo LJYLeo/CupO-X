@@ -86,7 +86,7 @@ class PlayerPage extends StatefulWidget {
 
   /// Requests playback of another episode outside this player.
   final ValueChanged<int>? onRequestEpisodeSource;
-  final Future<void> Function()? onChangePlaybackSource;
+  final Future<void> Function(int Function() readPositionMs)? onChangePlaybackSource;
   final bool testDisableNativePlayer;
   final bool testDisableAutoRouteFailover;
   final Future<void> Function(String url)? testOnLiveOpen;
@@ -3336,7 +3336,8 @@ class _PlayerPageState extends State<PlayerPage> {
     if (change == null || _isModalSheetOpen || _castBusy) return;
     _isModalSheetOpen = true;
     try {
-      await change();
+      // Read at confirmation, since playback may advance under the picker.
+      await change(() => _pendingSeekMs > 0 ? _pendingSeekMs : _position.inMilliseconds);
     } finally {
       _isModalSheetOpen = false;
       _restoreFocusAfterModalClosed();

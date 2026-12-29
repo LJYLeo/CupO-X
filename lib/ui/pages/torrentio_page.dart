@@ -8,7 +8,9 @@ import '../../core/player/bt_stream.dart';
 import '../../core/player/torrentio.dart';
 import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/source_manager.dart';
+import '../../core/sources/subscription_match.dart';
 import '../../core/utils/media_type.dart';
+import '../../core/utils/episode_selection.dart';
 import '../../core/utils/title_cleaner.dart';
 import '../theme/cupo_theme.dart';
 import '../widgets/episode_picker_widgets.dart';
@@ -38,7 +40,8 @@ class TorrentioSources extends StatefulWidget {
     VodItem vod,
     int initialEpisodeIndex,
     ValueChanged<int>? onRequestEpisodeSource,
-    Future<void> Function()? onChangeSource,
+    Future<void> Function(int Function())? onChangeSource,
+    int initialPositionMs,
   )?
   buildPlayer;
 
@@ -201,8 +204,12 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
           _episodes[season] = grouped[season]!.values.toList()
             ..sort((a, b) => a.episode.compareTo(b.episode));
         }
-        _episode = _episodes.values.firstOrNull?.first;
+        final history = widget.manager.storage.findWatchHistory(vod.siteKey, vod.id);
+        _episode = preferredEpisode(vod, _episodes, history);
         _season = _episode?.season;
+        if (_episode != null) {
+          _episodePage = _episodes[_season]!.indexOf(_episode!) ~/ _episodesPerPage;
+        }
       });
       if (!manual && selected == null) widget.onTitleMatched?.call(title);
     } catch (_) {
@@ -262,7 +269,10 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
       if (titleKey(name).length >= 2) fileQueries.add(name);
       if (fileQueries.length == 2) break;
     }
-    final identityTerms = {term, ...fileQueries};
+    final identityTerms = {
+      term, ...fileQueries,
+      if (series == true && subscriptionTitle(term).isNotEmpty) subscriptionTitle(term),
+    };
     final queryTerms = <String>{
       ...identityTerms,
       if (!manual && query.isNotEmpty) query,
@@ -305,7 +315,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
     // A scraped start year may belong to another adaptation. With numbered
     // files, keep compatible series, and let explicit title/file years win.
     final List<CinemetaTitle> eligible;
-    if (year.isEmpty || (hasEpisodes && explicitYear.isEmpty)) {
+    if (year.isEmpty || ((hasEpisodes || subscriptionTitle(term) != term) && explicitYear.isEmpty)) {
       eligible = candidates;
     } else {
       eligible = yearMatches;
@@ -417,7 +427,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
     }
   }
 
-  Future<void> _play(TorrentSource source) async {
+  Future<void> _play(TorrentSource source, {int resumeMs = 0}) async {
     final title = _title;
     if (!_canPlay || _loadingSources || title == null) return;
     final episodes = <CinemetaEpisode?>[
@@ -469,18 +479,18 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
         ],
       );
       final next = await Navigator.of(context)
-          .push<({int? episode, int? source})>(
-            MaterialPageRoute<({int? episode, int? source})>(
+          .push<({int? episode, int? source, int positionMs})>(
+            MaterialPageRoute<({int? episode, int? source, int positionMs})>(
               builder: (playerContext) {
                 final ValueChanged<int>? requestEpisode = episodes.length > 1
                     ? (index) {
                         if (ModalRoute.of(playerContext)?.isCurrent == true) {
                           Navigator.of(playerContext)
-                              .pop((episode: index, source: null));
+                              .pop((episode: index, source: null, positionMs: 0));
                         }
                       }
                     : null;
-                Future<void> changeSource() async {
+                Future<void> changeSource(int Function() readPositionMs) async {
                   final index = await _chooseSource(
                     playerContext,
                     sources,
@@ -491,7 +501,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
                       playerContext.mounted &&
                       ModalRoute.of(playerContext)?.isCurrent == true) {
                     Navigator.of(playerContext)
-                        .pop((episode: null, source: index));
+                        .pop((episode: null, source: index, positionMs: readPositionMs()));
                   }
                 }
 
@@ -501,11 +511,13 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
                       currentIndex,
                       requestEpisode,
                       change,
+                      resumeMs,
                     ) ??
                     PlayerPage.vod(
                       sourceManager: widget.manager,
                       vod: item,
                       initialEpisodeIndex: currentIndex,
+                      initialPositionMs: resumeMs,
                       onRequestEpisodeSource: requestEpisode,
                       onChangePlaybackSource: change,
                     );
@@ -514,6 +526,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
           );
       nextIndex = next?.episode;
       nextSource = next?.source;
+      resumeMs = next?.positionMs ?? 0;
       if (mounted && _task == task) setState(() => _playMessage = '');
     } on TimeoutException catch (e) {
       if (mounted && _task == task) {
@@ -532,7 +545,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
         if (nextIndex != null) {
           unawaited(_selectEpisode(episodes[nextIndex]));
         } else if (nextSource != null) {
-          unawaited(_play(sources[nextSource]));
+          unawaited(_play(sources[nextSource], resumeMs: resumeMs));
         }
       }
     }
