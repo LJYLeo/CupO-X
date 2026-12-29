@@ -160,11 +160,13 @@ class CinemetaEpisode {
     required this.season,
     required this.episode,
     required this.title,
+    this.releasedAt,
   });
 
   final int season;
   final int episode;
   final String title;
+  final DateTime? releasedAt;
 
   static CinemetaEpisode? fromJson(Map<String, dynamic> json) {
     final season = _intValue(json['season']);
@@ -178,6 +180,7 @@ class CinemetaEpisode {
       season: season,
       episode: episode,
       title: title.isNotEmpty ? title : 'Episode $episode',
+      releasedAt: DateTime.tryParse(_stringValue(json['released'])),
     );
   }
 }

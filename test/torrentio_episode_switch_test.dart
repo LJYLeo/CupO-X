@@ -1,0 +1,159 @@
+import 'dart:io';
+
+import 'package:cupo_x/core/player/bt_stream.dart';
+import 'package:cupo_x/core/player/torrentio.dart';
+import 'package:cupo_x/core/sources/cinemeta_service.dart';
+import 'package:cupo_x/core/sources/source_manager.dart';
+import 'package:cupo_x/core/storage/storage_service.dart';
+import 'package:cupo_x/ui/pages/player_page.dart';
+import 'package:cupo_x/ui/pages/torrentio_page.dart';
+import 'package:cupo_x/ui/theme/cupo_theme.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _TestBtStream extends BtStream {
+  _TestBtStream(this.events);
+
+  final List<String> events;
+
+  @override
+  Future<String> open(
+    TorrentSource source, {
+    required bool series,
+    void Function()? onBuffering,
+  }) async {
+    expect(series, isTrue);
+    events.add('open ${source.label}');
+    return 'http://127.0.0.1:56789/video.mp4';
+  }
+
+  @override
+  Future<void> close() async {
+    events.add('close');
+  }
+}
+
+void main() {
+  testWidgets(
+    'Torrentio shows aired episodes and lets viewers pick a new source',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final directory = Directory.systemTemp.createTempSync(
+        'cupox_episode_test_',
+      );
+      final storage = StorageService(supportDirectory: directory);
+      final events = <String>[];
+      final dio = Dio();
+      final title = CinemetaTitle.fromJson({
+        'id': 'tt1234567',
+        'name': 'Fixture Series',
+        'type': 'series',
+      });
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            final path = request.uri.path;
+            final data = switch (path) {
+              '/meta/series/tt1234567.json' => {
+                'meta': {
+                  'id': title.id,
+                  'name': title.title,
+                  'type': 'series',
+                  'videos': [
+                    {
+                      'season': 1,
+                      'episode': 1,
+                      'released': '2000-01-01T00:00:00Z',
+                    },
+                    {'season': 1, 'episode': 2},
+                    {
+                      'season': 1,
+                      'episode': 3,
+                      'released': '2999-01-01T00:00:00Z',
+                    },
+                  ],
+                },
+              },
+              '/stream/series/tt1234567:1:1.json' => {
+                'streams': [_source('Pilot 1080p')],
+              },
+              '/stream/series/tt1234567:1:2.json' => {
+                'streams': [
+                  _source('Episode Two 4K'),
+                  _source('Episode Two 1080p'),
+                ],
+              },
+              _ => <String, dynamic>{},
+            };
+            if (path.startsWith('/stream/')) {
+              events.add(path.split(':').last.split('.').first);
+            }
+            handler.resolve(Response(requestOptions: request, data: data));
+          },
+        ),
+      );
+      final manager = SourceManager(
+        storage: storage,
+        cinemetaService: CinemetaService(dio: dio),
+        torrentioService: TorrentioService(dio: dio),
+      );
+      addTearDown(() {
+        manager.dispose();
+        dio.close(force: true);
+        directory.deleteSync(recursive: true);
+      });
+      await tester.runAsync(manager.init);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: CupoTheme.build(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: TorrentioSources(
+                vod: title.toVodItem(),
+                manager: manager,
+                createBtStream: () => _TestBtStream(events),
+                buildPlayer: (vod, index, requestSource) => PlayerPage.vod(
+                  sourceManager: manager,
+                  vod: vod,
+                  initialEpisodeIndex: index,
+                  onRequestEpisodeSource: requestSource,
+                  testDisableNativePlayer: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pilot 1080p'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('player_osd_drawer_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('选集 · Torrentio（共 2 集）'), findsOneWidget);
+      expect(find.text('S1E1'), findsOneWidget);
+      expect(find.text('S1E2'), findsOneWidget);
+      expect(find.text('S1E3'), findsNothing);
+
+      await tester.tap(find.text('S1E2'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(find.text('Episode Two 4K'), findsOneWidget);
+      expect(find.text('Episode Two 1080p'), findsOneWidget);
+      expect(events, ['1', 'open Pilot 1080p', 'close', '2']);
+
+      await tester.tap(find.text('Episode Two 1080p'));
+      await tester.pumpAndSettle();
+      final player = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      expect(player.initialEpisodeIndex, 1);
+      expect(events.last, 'open Episode Two 1080p');
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
+
+Map<String, dynamic> _source(String label) => {
+  'infoHash': '0123456789abcdef0123456789abcdef01234567',
+  'title': label,
+};

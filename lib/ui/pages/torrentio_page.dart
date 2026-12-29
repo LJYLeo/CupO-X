@@ -13,10 +13,23 @@ import 'player_page.dart';
 
 /// Torrentio sources for one title, alongside the detail page's other routes.
 class TorrentioSources extends StatefulWidget {
-  const TorrentioSources({super.key, required this.vod, required this.manager});
+  const TorrentioSources({
+    super.key,
+    required this.vod,
+    required this.manager,
+    @visibleForTesting this.createBtStream = BtStream.new,
+    @visibleForTesting this.buildPlayer,
+  });
 
   final VodItem vod;
   final SourceManager manager;
+  final BtStream Function() createBtStream;
+  final Widget Function(
+    VodItem vod,
+    int initialEpisodeIndex,
+    ValueChanged<int>? onRequestEpisodeSource,
+  )?
+  buildPlayer;
 
   @override
   State<TorrentioSources> createState() => _TorrentioSourcesState();
@@ -167,7 +180,9 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
       if (!mounted || revision != _lookup) return;
       final title = candidate;
       final grouped = <int, Map<int, CinemetaEpisode>>{};
+      final now = DateTime.now();
       for (final episode in title.episodes) {
+        if (episode.releasedAt?.isAfter(now) == true) continue;
         grouped.putIfAbsent(episode.season, () => {})[episode.episode] =
             episode;
       }
@@ -231,8 +246,15 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
   Future<void> _play(TorrentSource source) async {
     final title = _title;
     if (_task != null || _loadingSources || title == null) return;
-    final task = BtStream();
-    final episodeName = title.series ? 'S${_season}E$_episode' : title.title;
+    final current = (_season, _episode);
+    final episodes = <(int?, int?)>[
+      for (final season in _episodes.values)
+        for (final episode in season) (episode.season, episode.episode),
+    ];
+    if (episodes.isEmpty) episodes.add(current);
+    final currentIndex = episodes.indexOf(current);
+    final task = widget.createBtStream();
+    int? nextIndex;
     setState(() {
       _task = task;
       _playMessage = '正在连接 BT 节点，获取种子信息…';
@@ -259,14 +281,38 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
         playSources: [
           PlaySource(
             name: 'Torrentio',
-            episodes: [PlayEpisode(name: episodeName, url: url)],
+            episodes: [
+              for (final (index, (season, episode)) in episodes.indexed)
+                PlayEpisode(
+                  name: title.series ? 'S${season}E$episode' : title.title,
+                  url: index == currentIndex ? url : '',
+                ),
+            ],
           ),
         ],
       );
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) =>
-              PlayerPage.vod(sourceManager: widget.manager, vod: item),
+      nextIndex = await Navigator.of(context).push<int>(
+        MaterialPageRoute<int>(
+          builder: (playerContext) {
+            final ValueChanged<int>? requestSource = episodes.length > 1
+                ? (index) {
+                    if (ModalRoute.of(playerContext)?.isCurrent == true) {
+                      Navigator.of(playerContext).pop(index);
+                    }
+                  }
+                : null;
+            return widget.buildPlayer?.call(
+                  item,
+                  currentIndex,
+                  requestSource,
+                ) ??
+                PlayerPage.vod(
+                  sourceManager: widget.manager,
+                  vod: item,
+                  initialEpisodeIndex: currentIndex,
+                  onRequestEpisodeSource: requestSource,
+                );
+          },
         ),
       );
       if (mounted && _task == task) setState(() => _playMessage = '');
@@ -282,7 +328,15 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
       }
     } finally {
       await task.close();
-      if (mounted && _task == task) setState(() => _task = null);
+      if (mounted && _task == task) {
+        setState(() => _task = null);
+        if (nextIndex != null) {
+          final (season, episode) = episodes[nextIndex];
+          _season = season;
+          _episode = episode;
+          unawaited(_loadSources());
+        }
+      }
     }
   }
 
@@ -394,6 +448,9 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
 
   Widget _buildEpisodePicker(bool busy) {
     if (_episodes.isEmpty) {
+      if (_title!.episodes.isNotEmpty) {
+        return const Text('暂无已播剧集。');
+      }
       return Row(
         children: [
           for (final (controller, label) in [

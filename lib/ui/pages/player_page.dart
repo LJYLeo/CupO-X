@@ -47,6 +47,7 @@ class PlayerPage extends StatefulWidget {
     this.initialEpisodeIndex = 0,
     this.initialPositionMs = 0,
     this.onOpenCloudSettings,
+    this.onRequestEpisodeSource,
     @visibleForTesting this.testDisableNativePlayer = false,
     @visibleForTesting this.testDisableAutoRouteFailover = false,
   })  : liveGroups = const [],
@@ -71,7 +72,8 @@ class PlayerPage extends StatefulWidget {
         initialRouteIndex = 0,
         initialEpisodeIndex = 0,
         initialPositionMs = 0,
-        onOpenCloudSettings = null;
+        onOpenCloudSettings = null,
+        onRequestEpisodeSource = null;
 
   final SourceManager sourceManager;
   final VodItem? vod;
@@ -79,6 +81,9 @@ class PlayerPage extends StatefulWidget {
   final int initialEpisodeIndex;
   final int initialPositionMs;
   final VoidCallback? onOpenCloudSettings;
+
+  /// Requests source selection for another episode outside this player.
+  final ValueChanged<int>? onRequestEpisodeSource;
   final bool testDisableNativePlayer;
   final bool testDisableAutoRouteFailover;
   final Future<void> Function(String url)? testOnLiveOpen;
@@ -1020,7 +1025,8 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _startNextEpisodeCountdown() {
-    if (_nextEpisodeCountdownSec > 0 ||
+    if (widget.onRequestEpisodeSource != null ||
+        _nextEpisodeCountdownSec > 0 ||
         !_hasNextEpisode ||
         _isResolving ||
         _isDraggingSlider ||
@@ -1144,7 +1150,10 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _onPosition(Duration pos) {
     _position = pos;
-    if (!widget.isLiveMode && !_isResolving && _hasNextEpisode) {
+    if (!widget.isLiveMode &&
+        widget.onRequestEpisodeSource == null &&
+        !_isResolving &&
+        _hasNextEpisode) {
       final ms = pos.inMilliseconds;
       final duration = _duration.inMilliseconds;
       if (NextEpisodePrefetchState.shouldStartPrefetch(
@@ -3295,6 +3304,13 @@ class _PlayerPageState extends State<PlayerPage> {
   void _playEpisode(int index, {int seekMs = 0}) {
     final src = _currentSource;
     if (src == null || index < 0 || index >= src.episodes.length) return;
+    final requestSource = widget.onRequestEpisodeSource;
+    if (requestSource != null) {
+      if (index != _episodeIndex) {
+        unawaited(_requestEpisodeSource(requestSource, index));
+      }
+      return;
+    }
     _persistWatchProgress();
     _vodRouteFailover.reset(_routeIndex);
     setState(() {
@@ -3304,6 +3320,12 @@ class _PlayerPageState extends State<PlayerPage> {
       _duration = Duration.zero;
     });
     _loadCurrentMedia();
+  }
+
+  Future<void> _requestEpisodeSource(ValueChanged<int> request, int index) async {
+    if (_castBusy) return;
+    if (_castDevice != null) await _endCast();
+    if (mounted) request(index);
   }
 
   Future<void> _persistWatchProgress({bool periodic = false}) async {
