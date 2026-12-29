@@ -2336,6 +2336,7 @@ class _QuarkQrLoginDialogState extends State<_QuarkQrLoginDialog> {
   String _statusText = '正在生成夸克官方登录二维码...';
   bool _loading = true;
   bool _expired = false;
+  bool _connectionInterrupted = false;
   bool _isPolling = false;
   bool _completed = false;
   int _sessionSeq = 0;
@@ -2357,8 +2358,10 @@ class _QuarkQrLoginDialogState extends State<_QuarkQrLoginDialog> {
     _pollTimer?.cancel();
     final seq = ++_sessionSeq;
     setState(() {
+      _session = null;
       _loading = true;
       _expired = false;
+      _connectionInterrupted = false;
       _completed = false;
       _isPolling = false;
       _statusText = '正在生成夸克官方登录二维码...';
@@ -2376,12 +2379,12 @@ class _QuarkQrLoginDialogState extends State<_QuarkQrLoginDialog> {
         const Duration(seconds: 2),
         (_) => _pollStatus(),
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted || _completed || seq != _sessionSeq) return;
       setState(() {
         _loading = false;
         _expired = true;
-        _statusText = '生成二维码失败：$e';
+        _statusText = '无法生成夸克登录二维码，请刷新重试';
       });
     }
   }
@@ -2397,9 +2400,19 @@ class _QuarkQrLoginDialogState extends State<_QuarkQrLoginDialog> {
 
       switch (res.status) {
         case QuarkQrStatus.pending:
-          setState(() => _statusText = '请使用手机夸克 App 扫描下方二维码');
+          setState(() {
+            _connectionInterrupted = false;
+            _statusText = '请使用手机夸克 App 扫描下方二维码';
+          });
         case QuarkQrStatus.scanned:
-          setState(() => _statusText = '已扫码，请在手机上点击「确认登录」');
+          setState(() {
+            _connectionInterrupted = false;
+            _statusText = '已扫码，请在手机上点击「确认登录」';
+          });
+        case QuarkQrStatus.retrying:
+          if (!_connectionInterrupted) {
+            setState(() => _connectionInterrupted = true);
+          }
         case QuarkQrStatus.confirmed:
           _completed = true;
           _pollTimer?.cancel();
@@ -2407,14 +2420,20 @@ class _QuarkQrLoginDialogState extends State<_QuarkQrLoginDialog> {
         case QuarkQrStatus.expired:
           _pollTimer?.cancel();
           setState(() {
+            _connectionInterrupted = false;
             _expired = true;
             _statusText = '二维码已过期，请点击刷新重新生成';
           });
         case QuarkQrStatus.error:
-          setState(() => _statusText = res.message);
+          _pollTimer?.cancel();
+          setState(() {
+            _connectionInterrupted = false;
+            _expired = true;
+            _statusText = res.message;
+          });
       }
     } finally {
-      _isPolling = false;
+      if (seq == _sessionSeq) _isPolling = false;
     }
   }
 
@@ -2460,7 +2479,11 @@ class _QuarkQrLoginDialogState extends State<_QuarkQrLoginDialog> {
                 fontSize: 13.5,
               ),
             ),
-            if (_expired) ...[
+            if (_connectionInterrupted) ...[
+              const SizedBox(height: 8),
+              const Text('连接夸克暂时中断，正在重试', textAlign: TextAlign.center),
+            ],
+            if (_expired || _connectionInterrupted) ...[
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed: _initQrSession,

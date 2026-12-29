@@ -1,3 +1,4 @@
+import 'dart:io' show HandshakeException, SocketException;
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -57,6 +58,7 @@ class QuarkQrSession {
 enum QuarkQrStatus {
   pending,
   scanned,
+  retrying,
   confirmed,
   expired,
   error,
@@ -435,6 +437,7 @@ class QuarkDriveEngine {
         'https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken'
         '?client_id=532&v=1.2&token=${Uri.encodeQueryComponent(token)}'
         '&request_id=$requestId';
+    var exchangingTicket = false;
     try {
       final json = await _http.getJson(
         url,
@@ -475,6 +478,7 @@ class QuarkDriveEngine {
             message: '登录成功但未返回 service_ticket',
           );
         }
+        exchangingTicket = true;
         final cookie = await _exchangeServiceTicketForCookie(st);
         if (cookie.isEmpty) {
           return const QuarkQrPollResult(
@@ -493,10 +497,34 @@ class QuarkDriveEngine {
         status: QuarkQrStatus.error,
         message: (json['message'] ?? '扫码状态未知 ($status)').toString(),
       );
-    } catch (e) {
+    } on DioException catch (e) {
+      final temporary = switch (e.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.sendTimeout ||
+        DioExceptionType.receiveTimeout ||
+        DioExceptionType.connectionError => true,
+        DioExceptionType.unknown =>
+          e.error is HandshakeException || e.error is SocketException,
+        DioExceptionType.badResponse =>
+          (e.response?.statusCode ?? 0) >= 500 ||
+          e.response?.statusCode == 429,
+        _ => false,
+      };
+      if (!exchangingTicket && temporary) {
+        return const QuarkQrPollResult(status: QuarkQrStatus.retrying);
+      }
       return QuarkQrPollResult(
         status: QuarkQrStatus.error,
-        message: '轮询夸克登录状态失败: $e',
+        message: exchangingTicket
+            ? '无法取得夸克登录凭据，请刷新二维码后重新扫码'
+            : '无法查询夸克登录状态，请刷新二维码重试',
+      );
+    } catch (_) {
+      return QuarkQrPollResult(
+        status: QuarkQrStatus.error,
+        message: exchangingTicket
+            ? '无法取得夸克登录凭据，请刷新二维码后重新扫码'
+            : '无法读取夸克登录状态，请刷新二维码重试',
       );
     }
   }

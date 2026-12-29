@@ -261,7 +261,7 @@ void main() {
       final path = request.uri.path;
       requests.add(path);
       final data = switch (path) {
-        '/catalog/movie/top/search=Fixture Special.json' => {
+        '/catalog/movie/top/search=Fixture%20Special.json' => {
           'metas': [
             {
               'id': 'tt7654321',
@@ -318,19 +318,20 @@ void main() {
       dir.deleteSync(recursive: true);
     });
     await tester.runAsync(() => manager.init());
-    await tester.pumpWidget(MaterialApp(
+    Future<void> showDetail(String typeName) => tester.pumpWidget(MaterialApp(
       theme: CupoTheme.build(),
       home: DetailPage(
+        key: ValueKey(typeName),
         sourceManager: manager,
         searchQuery: 'Fixture',
-        initialItem: const VodItem(
+        initialItem: VodItem(
           id: 'subscription-series',
           siteKey: 'fixture',
           siteName: 'Subscription',
           title: 'Fixture Special',
           year: '2026',
-          typeName: '电视剧',
-          playSources: [
+          typeName: typeName,
+          playSources: const [
             PlaySource(
               name: '夸克网盘',
               episodes: [
@@ -363,6 +364,7 @@ void main() {
         ),
       ),
     ));
+    await showDetail('电视剧');
     await tester.pumpAndSettle();
     final cinemetaRoute = find.byKey(const ValueKey('detail_route_cinemeta'));
     await tester.ensureVisible(cinemetaRoute);
@@ -400,6 +402,28 @@ void main() {
     await tester.tap(cinemetaRoute);
     await tester.pumpAndSettle();
     expect(btSource, findsOneWidget);
+    expect(requests.where((path) => path.startsWith('/stream/')), hasLength(1));
+
+    await showDetail('');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(cinemetaRoute);
+    await tester.tap(cinemetaRoute);
+    await tester.pumpAndSettle();
+    final movie = find.widgetWithText(ListTile, 'Fixture Special');
+    final movieType = find.widgetWithText(CupoFocusPill, '电影');
+    final seriesType = find.widgetWithText(CupoFocusPill, '剧集');
+    expect(movie, findsNothing);
+    expect(match, findsNothing);
+    await tester.ensureVisible(movieType);
+    await tester.tap(movieType);
+    await tester.pumpAndSettle();
+    expect(movie, findsOneWidget);
+    expect(match, findsNothing);
+    await tester.tap(seriesType);
+    await tester.pumpAndSettle();
+    expect(movie, findsNothing);
+    expect(match, findsOneWidget);
+    expect(find.text('Old Fixture Series'), findsNothing);
     expect(requests.where((path) => path.startsWith('/stream/')), hasLength(1));
     await tester.pumpWidget(const SizedBox());
   });
@@ -1643,6 +1667,82 @@ void main() {
     );
     expect(find.text('cat2-科幻-片0'), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Quark QR keeps the scanned session through a TLS interruption',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final dir = Directory.systemTemp.createTempSync('cupox_quark_qr_');
+    final storage = StorageService(supportDirectory: dir);
+    final dio = Dio();
+    var sessions = 0;
+    var polls = 0;
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+      final creating = request.uri.path.endsWith('/getTokenForQrcodeLogin');
+      if (creating) {
+        sessions++;
+      } else {
+        polls++;
+        expect(request.uri.queryParameters['token'], 'fixture-token');
+        if (polls == 2) {
+          handler.reject(DioException(
+            requestOptions: request,
+            error: const HandshakeException('Connection terminated during handshake'),
+          ));
+          return;
+        }
+      }
+      handler.resolve(Response<String>(
+        requestOptions: request,
+        statusCode: 200,
+        data: jsonEncode(creating
+            ? {
+                'status': 2000000,
+                'data': {'members': {'token': 'fixture-token'}},
+              }
+            : {'status': polls == 4 ? 50004002 : 50004003}),
+      ));
+    }));
+    final manager = SourceManager(
+      storage: storage,
+      panResolver: PanResolver(
+        storage: storage,
+        quarkDrive: QuarkDriveEngine(httpClient: HttpClient(dio: dio)),
+      ),
+    );
+    addTearDown(() {
+      manager.dispose();
+      dio.close(force: true);
+      dir.deleteSync(recursive: true);
+    });
+    await tester.runAsync(() => manager.init());
+    await tester.pumpWidget(MaterialApp(
+      theme: CupoTheme.build(),
+      home: Scaffold(body: SettingsPage(sourceManager: manager)),
+    ));
+    await tester.pumpAndSettle();
+    final qr = find.text('夸克扫码登录（4K 原盘）');
+    await tester.ensureVisible(qr);
+    await tester.tap(qr);
+    await tester.pumpAndSettle();
+    expect(sessions, 1);
+    final scanned = find.text('已扫码，请在手机上点击「确认登录」');
+    final retrying = find.text('连接夸克暂时中断，正在重试');
+    await tester.pump(const Duration(seconds: 2));
+    expect(scanned, findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(scanned, findsOneWidget);
+    expect(retrying, findsOneWidget);
+    expect(find.text('刷新二维码'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(scanned, findsOneWidget);
+    expect(retrying, findsNothing);
+    expect(sessions, 1);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('二维码已过期，请点击刷新重新生成'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(polls, 4);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets(

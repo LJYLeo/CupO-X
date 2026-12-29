@@ -9,6 +9,7 @@ import '../../core/player/torrentio.dart';
 import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/utils/title_cleaner.dart';
+import '../widgets/tv_focusable.dart';
 import 'player_page.dart';
 
 /// Torrentio sources for one title, alongside the detail page's other routes.
@@ -51,6 +52,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
   int? _season;
   int? _episode;
   List<CinemetaTitle> _matches = const [];
+  bool? _showSeriesMatches;
   List<TorrentSource> _sources = const [];
   CancelToken? _lookupRequest;
   CancelToken? _streamRequest;
@@ -95,7 +97,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
     super.dispose();
   }
 
-  Future<void> _resolve({CinemetaTitle? selected}) async {
+  Future<void> _resolve({CinemetaTitle? selected, bool manual = false}) async {
     _lookupRequest?.cancel();
     final request = _lookupRequest = CancelToken();
     _streamRequest?.cancel();
@@ -127,6 +129,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
       _loadingSources = false;
       _title = null;
       _matches = const [];
+      _showSeriesMatches = null;
       _sources = const [];
       _episodes.clear();
       _season = null;
@@ -161,7 +164,8 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
         final exact = results.where(
           (entry) => SourceManager.posterLookupKey(entry.title) == titleKey,
         );
-        if (exact.length == 1 &&
+        if (!manual &&
+            exact.length == 1 &&
             parsedTitle.year.isNotEmpty &&
             seriesHint != null) {
           candidate = exact.single;
@@ -171,12 +175,15 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
               originalQuery.isNotEmpty &&
               originalQuery.toLowerCase() != term.toLowerCase()) {
             try {
+              final typesFound = results.map((entry) => entry.series).toSet();
               final seen = results.map((entry) => entry.id).toSet();
-              results.addAll(
-                (await search(
-                  originalQuery,
-                )).where((entry) => matchesIdentity(entry) && seen.add(entry.id)),
-              );
+              final fallback = await search(originalQuery);
+              results.addAll(fallback.where(
+                (entry) =>
+                    !typesFound.contains(entry.series) &&
+                    matchesIdentity(entry) &&
+                    seen.add(entry.id),
+              ));
             } catch (_) {
               if (results.isEmpty) rethrow;
             }
@@ -186,7 +193,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
             _matches = results;
             _lookupMessage = results.isEmpty
                 ? '未找到匹配的电影或剧集。试试原名或 IMDb 编号。'
-                : '请确认对应的电影或剧集。';
+                : '';
           });
           return;
         }
@@ -380,6 +387,12 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
   @override
   Widget build(BuildContext context) {
     final busy = _lookingUp || _task != null;
+    final hasMovies = _matches.any((entry) => !entry.series);
+    final hasSeries = _matches.any((entry) => entry.series);
+    final showTypePicker = hasMovies && hasSeries;
+    final visibleMatches = showTypePicker
+        ? _matches.where((entry) => entry.series == _showSeriesMatches)
+        : _matches;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -400,17 +413,36 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
         if (!_builtIn && _title == null && !_lookingUp)
           TextField(
             controller: _query,
-            onSubmitted: (_) => _resolve(),
+            onSubmitted: (_) => _resolve(manual: true),
             decoration: InputDecoration(
               labelText: '片名或 IMDb 编号',
               suffixIcon: IconButton(
                 icon: const Icon(Icons.search),
                 tooltip: '匹配影片',
-                onPressed: _resolve,
+                onPressed: () => _resolve(manual: true),
               ),
             ),
           ),
-        for (final match in _matches)
+        if (showTypePicker) ...[
+          const SizedBox(height: 12),
+          if (_showSeriesMatches == null)
+            const Text('选择要匹配的类型'),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Wrap(
+              spacing: 8,
+              children: [
+                for (final series in [false, true])
+                  CupoFocusPill(
+                    label: series ? '剧集' : '电影',
+                    selected: _showSeriesMatches == series,
+                    onSelect: () => setState(() => _showSeriesMatches = series),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        for (final match in visibleMatches)
           ListTile(
             enabled: !busy,
             title: Text(match.title),
@@ -422,18 +454,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton(
-              onPressed: busy
-                  ? null
-                  : () {
-                      _streamRequest?.cancel();
-                      _streamRequest = null;
-                      setState(() {
-                        _title = null;
-                        _sources = const [];
-                        _streamMessage = _playMessage = _lookupMessage = '';
-                        _loadingSources = false;
-                      });
-                    },
+              onPressed: busy ? null : () => _resolve(manual: true),
               child: Text('${_title!.title} · 重新匹配'),
             ),
           ),
