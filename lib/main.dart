@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show FileSystemException, Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 import 'core/cloud/local_stream_proxy.dart';
 import 'core/cloud/pan_resolver.dart';
 import 'core/metadata/media_meta_service.dart';
+import 'core/player/bt_stream.dart';
 import 'core/sources/default_subscription_bootstrap.dart';
 import 'core/sources/source_manager.dart';
 import 'core/storage/storage_service.dart';
@@ -22,6 +23,11 @@ import 'ui/theme/cupo_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
+  try {
+    await BtStream.cleanCache();
+  } on FileSystemException {
+    // A locked cache will be checked again before the next playback.
+  }
   await CupoDeviceProfile.init();
   final constrained = CupoDeviceProfile.isConstrainedTvOrLowMem;
   await CrashBlackBox.instance.init();

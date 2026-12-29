@@ -70,6 +70,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
   String _lookupMessage = '';
   String _streamMessage = '';
   String _playMessage = '';
+  bool _stalled = false;
   int _lookup = 0;
   bool _lookingUp = false;
   bool _loadingSources = false;
@@ -441,16 +442,27 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
     int? nextSource;
     setState(() {
       _task = task;
+      _stalled = false;
       _playingSource = source;
       _playMessage = '正在连接 BT 节点，获取种子信息…';
     });
     try {
+      task.onStalled = (peers) {
+        if (!mounted || _task != task || _stalled) return;
+        setState(() {
+          _stalled = true;
+          _playMessage = peers == 0 ? '暂未连上节点，可继续等待或换源' : '正在等待分片，可继续等待或换源';
+        });
+      };
       final url = await task.open(
         source,
         series: title.series,
         onBuffering: () {
           if (mounted && _task == task) {
-            setState(() => _playMessage = '正在预缓冲视频…');
+            setState(() {
+              _stalled = false;
+              _playMessage = '正在预缓冲视频…';
+            });
           }
         },
       );
@@ -548,6 +560,15 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
           unawaited(_play(sources[nextSource], resumeMs: resumeMs));
         }
       }
+    }
+  }
+
+  Future<void> _switchWhileWaiting() async {
+    final episode = _episode;
+    final title = _title;
+    await _cancelPlayback();
+    if (mounted && title == _title && episode == _episode && _canPlay) {
+      await _selectEpisode(episode, chooseSource: true);
     }
   }
 
@@ -739,10 +760,11 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
             title: Text(_playMessage),
             trailing: _task == null
                 ? null
-                : TextButton(
-                    onPressed: _cancelPlayback,
-                    child: const Text('取消'),
-                  ),
+                : Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (_stalled && (_sources?.length ?? 0) > 1)
+                      TextButton(onPressed: _switchWhileWaiting, child: const Text('换源')),
+                    TextButton(onPressed: _cancelPlayback, child: const Text('取消')),
+                  ]),
           ),
       ],
     );

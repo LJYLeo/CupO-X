@@ -32,8 +32,83 @@ class TorrentioService {
       uri,
       cancelToken: cancelToken,
     );
-    return TorrentSource.parse(response.data ?? {});
+    final data = response.data ?? {};
+    final sources = TorrentSource.parse(
+      data,
+      publicDiscovery: manifest == defaultTorrentioManifest,
+    );
+    if (sources.length < 2) return sources;
+    final hasTrackers = [for (final s in sources) s.magnet.contains('&tr=')];
+    final ranked = sources.toList();
+    final positionsByResolution = <int, List<int>>{};
+    for (var index = 0; index < sources.length; index++) {
+      final resolution = sources[index].resolution;
+      if (resolution == null) continue;
+      positionsByResolution.putIfAbsent(resolution, () => []).add(index);
+    }
+
+    for (final positions in positionsByResolution.values) {
+      if (positions.length < 2) continue;
+
+      final candidates = positions.toList()
+        ..sort((left, right) {
+          if (hasTrackers[left] != hasTrackers[right]) {
+            return hasTrackers[left] ? -1 : 1;
+          }
+
+          final leftSeeders = sources[left].seeders;
+          final rightSeeders = sources[right].seeders;
+          if (leftSeeders != null && rightSeeders == null) return -1;
+          if (leftSeeders == null && rightSeeders != null) return 1;
+          if (leftSeeders != null && rightSeeders != null) {
+            final seederCompare = rightSeeders.compareTo(leftSeeders);
+            if (seederCompare != 0) return seederCompare;
+          }
+          return left.compareTo(right);
+        });
+
+      final sourcesInRankOrder = [
+        for (final index in candidates) sources[index],
+      ];
+      for (var index = 0; index < positions.length; index++) {
+        ranked[positions[index]] = sourcesInRankOrder[index];
+      }
+    }
+
+    return List.unmodifiable(ranked);
   }
+}
+
+int? _torrentioResolution(Map stream) {
+  final text = [
+    stream['title'],
+    stream['name'],
+  ].whereType<String>().join('\n').toLowerCase();
+  if (RegExp(r'\b(?:8k|4320p?)\b').hasMatch(text)) return 4320;
+  if (RegExp(r'\b(?:4k|uhd|2160p?)\b').hasMatch(text)) return 2160;
+  if (RegExp(r'\b(?:2k|1440p?)\b').hasMatch(text)) return 1440;
+  if (RegExp(r'\b1080p?\b').hasMatch(text)) return 1080;
+  if (RegExp(r'\b720p?\b').hasMatch(text)) return 720;
+  if (RegExp(r'\b576p?\b').hasMatch(text)) return 576;
+  if (RegExp(r'\b480p?\b').hasMatch(text)) return 480;
+  if (RegExp(r'\b360p?\b').hasMatch(text)) return 360;
+  return null;
+}
+
+int? _torrentioSeeders(Map stream) {
+  final text = [stream['title'], stream['name']].whereType<String>().join('\n');
+  final patterns = [
+    RegExp(r'(?:👤|👥)\s*[:：]?\s*(\d[\d,]*)'),
+    RegExp(r'\bseeders?\s*[:=]?\s*(\d[\d,]*)\b', caseSensitive: false),
+    RegExp(r'\bseeds?\s*[:=]?\s*(\d[\d,]*)\b', caseSensitive: false),
+    RegExp(r'\b(\d[\d,]*)\s*seeders?\b', caseSensitive: false),
+  ];
+  for (final pattern in patterns) {
+    final match = pattern.firstMatch(text);
+    if (match == null) continue;
+    return int.tryParse(match.group(1)!.replaceAll(',', ''));
+  }
+  return null;
 }
 
 class TorrentSource {
@@ -42,14 +117,33 @@ class TorrentSource {
     required this.label,
     required this.magnet,
     this.fileIndex,
+    this.publicDiscovery = false,
+    this.resolution,
+    this.seeders,
   });
+
+  final int? resolution;
+  final int? seeders;
+  final bool publicDiscovery;
+  String get playbackMagnet {
+    if (!publicDiscovery || magnet.contains('&tr=')) return magnet;
+    return magnet +
+        [
+          'udp://tracker.opentrackr.org:1337/announce',
+          'udp://open.stealth.si:80/announce',
+          'udp://tracker.torrent.eu.org:451/announce',
+        ].map((url) => '&tr=${Uri.encodeComponent(url)}').join();
+  }
 
   final String hash;
   final String label;
   final String magnet;
   final int? fileIndex;
 
-  static List<TorrentSource> parse(Map<String, dynamic> json) {
+  static List<TorrentSource> parse(
+    Map<String, dynamic> json, {
+    bool publicDiscovery = false,
+  }) {
     final streams = json['streams'];
     if (streams is! List) return const [];
 
@@ -108,6 +202,9 @@ class TorrentSource {
 
       result.add(
         TorrentSource(
+          resolution: _torrentioResolution(stream),
+          seeders: _torrentioSeeders(stream),
+          publicDiscovery: publicDiscovery,
           hash: rawHash.toLowerCase(),
           label: label,
           magnet: 'magnet:?${magnetParts.join('&')}',

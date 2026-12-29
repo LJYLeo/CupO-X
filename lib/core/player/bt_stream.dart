@@ -7,11 +7,121 @@ import 'package:libtorrent_dart/libtorrent_dart.dart';
 
 import 'torrentio.dart';
 
-/// One session per playback. Read verified pieces through libtorrent, never
-/// open paths supplied by a torrent or expose its directory over HTTP.
+/// Keep discovery warm, but remove the only active torrent on close.
+/// Serve only verified pieces, never paths supplied by a torrent.
 class BtStream {
+  BtStream({int? cacheBytes})
+    : _budget = min(cacheBytes ?? cacheLimit, cacheLimit);
+  final int _budget;
   static BtStream? _active;
-  Session? _session;
+  static Session? _warm;
+  static Timer? _idle;
+  static const _mib = 1024 * 1024;
+  static final cacheLimit = (Platform.isMacOS ? 512 : 256) * _mib;
+  static Directory get _root =>
+      Directory('${Directory.systemTemp.path}/cupox-bt-cache');
+  static Future<void> cleanCache() async {
+    if (_active != null || !await _root.exists()) return;
+    if (_active == null) await _root.delete(recursive: true);
+  }
+
+  late final TorrentSource _source;
+  TorrentHandle? _handle;
+  final _reserved = <int>{};
+  Future<void>? _rotating;
+  void Function(int peers)? onStalled;
+  int _capacity = 0;
+  late TorrentFileEntry _file;
+
+  TorrentHandle _attach() {
+    _cache = (_root..createSync(recursive: true)).createTempSync('stream-');
+    final handle = _handle = _warm!.addTorrentFromTags([
+      LibtorrentTagItem.stringValue(
+        LibtorrentTag.torMagnetLink,
+        _source.playbackMagnet.replaceAll(RegExp(r'&so=\d+'), ''),
+      ),
+      LibtorrentTagItem.stringValue(LibtorrentTag.torSavePath, _cache!.path),
+      LibtorrentTagItem.intValue(LibtorrentTag.torPaused, 1),
+      LibtorrentTagItem.intValue(LibtorrentTag.torAutoManaged, 0),
+    ]);
+    handle.unsetFlags(LibtorrentTorrentFlags.autoManaged);
+    handle.setFlags(
+      LibtorrentTorrentFlags.uploadMode |
+          LibtorrentTorrentFlags.defaultDontDownload,
+    );
+    handle.resume();
+    return handle;
+  }
+
+  void _configure(TorrentHandle handle, TorrentFileEntry file) {
+    final length = handle.pieceLength;
+    // Charge even partial, cancelled and speculative pieces until removal.
+    // Leave space for partfile bookkeeping and filesystem rounding.
+    _capacity = (_budget - 8 * _mib) ~/ length;
+    if (_capacity < 2 || handle.numPieces > 1000000) {
+      throw const FormatException('种子分片超出缓存预算，请换源');
+    }
+    _file = file;
+    handle.prioritizePieces(List.filled(handle.numPieces, 0));
+    handle.setSequentialDownload(true);
+  }
+
+  void _request(TorrentHandle handle, int index, {bool aheadAllowed = true}) {
+    if (!_reserved.contains(index) && _reserved.length >= _capacity) {
+      throw StateError('缓存已满');
+    }
+    final first = _reserved.isEmpty;
+    _reserved.add(index);
+    if (!handle.havePiece(index)) {
+      handle.setPiecePriority(index, 7);
+      if (!aheadAllowed) handle.setPieceDeadline(index, 0);
+    }
+    if (first) handle.unsetFlags(LibtorrentTorrentFlags.uploadMode);
+    if (!aheadAllowed) return;
+    final length = handle.pieceLength;
+    final end = (_file.offset + _file.size - 1) ~/ length;
+    final ahead = (32 * _mib ~/ length).clamp(1, 128);
+    for (
+      var n = index + 1;
+      n <= min(end, index + ahead) && _reserved.length < _capacity;
+      n++
+    ) {
+      if (_reserved.add(n)) handle.setPiecePriority(n, 4);
+    }
+  }
+
+  Future<void> _detach() async {
+    final handle = _handle;
+    for (final read in _reads.values) {
+      read.completeError(StateError('缓存已切换'));
+    }
+    _reads.clear();
+    _handle = null;
+    if (handle != null) _warm!.removeTorrent(handle, deleteFiles: false);
+    _reserved.clear();
+    final cache = _cache;
+    if (cache != null && await cache.exists()) {
+      await cache.delete(recursive: true);
+    }
+    _cache = null;
+  }
+
+  Future<void> _rotate() async {
+    await _detach();
+    if (_closed) throw StateError('已停止');
+    final handle = _attach();
+    final clock = Stopwatch()..start();
+    while (!_closed) {
+      if (clock.elapsed.inSeconds >= 60) throw TimeoutException('重新连接超时');
+      if (handle.getStatus().state != 2 && handle.getFiles().isNotEmpty) {
+        _configure(handle, _file);
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    throw StateError('已停止');
+  }
+
   HttpServer? _server;
   Directory? _cache;
   Timer? _alerts;
@@ -26,18 +136,27 @@ class BtStream {
     if (_closed || _active != null) throw StateError('已有 BT 任务');
     _active = this;
     try {
-      _cache = Directory.systemTemp.createTempSync('cupox-bt-');
-      final session = _session = createSession();
-      final handle = session.addMagnet(
-        magnetUri: source.magnet,
-        savePath: _cache!.path,
-      );
+      if (await _root.exists()) await _root.delete(recursive: true);
+      if (_closed) throw StateError('已取消');
+      _source = source;
+      _idle?.cancel();
+      // Completing a small selection must not disconnect the peers we
+      // need for the next range.
+      final session = _warm ??= (createSession()
+        ..setBoolSetting(
+          LibtorrentSettingsTag.closeRedundantConnections,
+          false,
+        ));
+      final handle = _attach();
       final clock = Stopwatch()..start();
       while (!_closed) {
         if (clock.elapsed.inSeconds >= 60) throw TimeoutException('获取种子信息超时');
         // libtorrent torrent_status::downloading_metadata.
         const downloadingMetadata = 2;
-        if (handle.getStatus().state != downloadingMetadata) {
+        final status = handle.getStatus();
+        if (clock.elapsed.inSeconds >= 6) onStalled?.call(status.numPeers);
+        if (_closed) throw StateError('已取消');
+        if (status.state != downloadingMetadata) {
           final files = handle.getFiles();
           if (files.isNotEmpty) {
             final videos =
@@ -56,16 +175,13 @@ class BtStream {
                 ? (series && videos.length > 1 ? null : videos.firstOrNull)
                 : videos.where((f) => f.index == source.fileIndex).firstOrNull;
             if (chosen == null) throw const FormatException('无法确定视频文件，请换一个片源');
-            handle.prioritizeFiles([
-              for (final f in files) f.index == chosen.index ? 4 : 0,
-            ]);
-            handle.setSequentialDownload(true);
+            _configure(handle, chosen);
             onBuffering?.call();
             await _prebuffer(handle, chosen);
             return await _serve(session, handle, chosen);
           }
         }
-        await Future<void>.delayed(const Duration(milliseconds: 350));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       throw StateError('已取消');
     } catch (_) {
@@ -86,13 +202,25 @@ class BtStream {
 
     for (final piece in pieces) {
       if (!handle.havePiece(piece)) {
-        handle.setPieceDeadline(piece, (piece - firstPiece) * 25);
+        _request(handle, piece, aheadAllowed: false);
       }
     }
 
     final clock = Stopwatch()..start();
     while (!_closed) {
-      if (pieces.every(handle.havePiece)) return;
+      if (pieces.every(handle.havePiece)) {
+        // Let the decoder probe the container index while its view opens.
+        final tail = (file.offset + file.size - 1) ~/ pieceLength;
+        if (tail > lastPiece &&
+            _reserved.length < _capacity &&
+            pieceLength >= 1024 * 1024) {
+          _request(handle, tail, aheadAllowed: false);
+        }
+        return;
+      }
+      if (clock.elapsed.inSeconds >= 6) {
+        onStalled?.call(handle.getStatus().numPeers);
+      }
       if (clock.elapsed.inSeconds >= 60) {
         throw TimeoutException('等待视频分片超时');
       }
@@ -128,14 +256,15 @@ class BtStream {
         }
       }
     });
-    server.listen((request) => _send(request, path, handle, file));
+    final length = handle.pieceLength;
+    server.listen((request) => _send(request, path, length, file));
     return 'http://127.0.0.1:${server.port}$path';
   }
 
   Future<void> _send(
     HttpRequest request,
     String path,
-    TorrentHandle handle,
+    int length,
     TorrentFileEntry file,
   ) async {
     final out = request.response;
@@ -165,7 +294,6 @@ class BtStream {
       out.contentLength = end - start + 1;
       out.headers.contentType = ContentType.binary;
       if (request.method == 'HEAD') return;
-      final length = handle.pieceLength;
       var disconnected = false;
       unawaited(
         out.done.then<void>(
@@ -178,15 +306,27 @@ class BtStream {
       while (start <= end && !_closed && !disconnected) {
         final absolute = file.offset + start;
         final index = absolute ~/ length;
+        while (_rotating != null) {
+          await _rotating;
+        }
+        if (_closed || disconnected) return;
+        if (!_reserved.contains(index) && _reserved.length >= _capacity) {
+          await (_rotating = _rotate().whenComplete(() => _rotating = null));
+        }
+        if (_closed) return;
+        final handle = _handle!;
+        _request(handle, index);
         if (!handle.havePiece(index)) {
-          handle.setPieceDeadline(index, 0);
           final clock = Stopwatch()..start();
-          while (!_closed && !disconnected && !handle.havePiece(index)) {
+          while (!_closed &&
+              !disconnected &&
+              handle == _handle &&
+              !handle.havePiece(index)) {
             if (clock.elapsed.inSeconds > 60) throw TimeoutException('等待分片超时');
             await Future<void>.delayed(const Duration(milliseconds: 100));
           }
         }
-        if (_closed || disconnected) return;
+        if (_closed || disconnected || handle != _handle) return;
         final pending = _reads.putIfAbsent(index, () {
           handle.readPiece(index);
           return Completer<Uint8List>();
@@ -224,6 +364,7 @@ class BtStream {
 
   Future<void> _stop() async {
     _closed = true;
+    if (!identical(_active, this)) return;
     _alerts?.cancel();
     for (final read in _reads.values) {
       read.completeError(StateError('已停止'));
@@ -233,12 +374,16 @@ class BtStream {
       try {
         await _server?.close(force: true);
       } finally {
-        _session?.close();
-      }
-      try {
-        await _cache?.delete(recursive: true);
-      } on FileSystemException {
-        // The OS may already have purged the temporary directory.
+        try {
+          await _rotating;
+        } finally {
+          await _detach();
+          _idle?.cancel();
+          _idle = Timer(const Duration(minutes: 2), () {
+            _warm?.close();
+            _warm = null;
+          });
+        }
       }
     } finally {
       if (identical(_active, this)) _active = null;
