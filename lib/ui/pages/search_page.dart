@@ -95,6 +95,8 @@ class SearchPageState extends State<SearchPage> {
   String _activeKeyword = '';
   String _selectedSiteFilter = ''; // '' = all sites
 
+  String get activeKeyword => _activeKeyword;
+
   bool _isTvMode(BuildContext context) =>
       widget.forceTvMode ?? CupoDeviceProfile.isTvMode(context);
 

@@ -17,12 +17,16 @@ class TorrentioSources extends StatefulWidget {
     super.key,
     required this.vod,
     required this.manager,
+    this.searchQuery,
+    this.active = true,
     @visibleForTesting this.createBtStream = BtStream.new,
     @visibleForTesting this.buildPlayer,
   });
 
   final VodItem vod;
   final SourceManager manager;
+  final String? searchQuery;
+  final bool active;
   final BtStream Function() createBtStream;
   final Widget Function(
     VodItem vod,
@@ -36,6 +40,8 @@ class TorrentioSources extends StatefulWidget {
 }
 
 class _TorrentioSourcesState extends State<TorrentioSources> {
+  static final _imdbIdPattern = RegExp(r'^tt[0-9]+$');
+
   late final TextEditingController _query;
   final _seasonInput = TextEditingController(text: '1');
   final _episodeInput = TextEditingController(text: '1');
@@ -62,7 +68,9 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
   void initState() {
     super.initState();
     _query = TextEditingController(
-      text: TitleCleaner.cleanTitle(widget.vod.title),
+      text: _imdbIdPattern.hasMatch(widget.vod.id)
+          ? widget.vod.id
+          : TitleCleaner.cleanTitle(widget.vod.title),
     );
     unawaited(_resolve());
   }
@@ -70,12 +78,8 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
   @override
   void didUpdateWidget(covariant TorrentioSources oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_builtIn &&
-        !_lookingUp &&
-        _title == null &&
-        oldWidget.vod.playSources.isEmpty &&
-        widget.vod.playSources.isNotEmpty) {
-      unawaited(_resolve());
+    if (oldWidget.active && !widget.active && _task != null) {
+      unawaited(_cancelPlayback());
     }
   }
 
@@ -99,6 +103,21 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
     final revision = ++_lookup;
     final vod = widget.vod;
     final term = _builtIn ? vod.id : _query.text.trim();
+    final parsedTitle = TitleCleaner.parse(vod.title, vod.year);
+    final hasSeriesHint =
+        parsedTitle.season.isNotEmpty ||
+        RegExp(r'电视剧|剧集|连续剧|电视动画|迷你剧|短剧').hasMatch(vod.typeName) ||
+        RegExp(r'(?:第|全|更新至?\s*第?)\s*\d+\s*集').hasMatch(vod.remarks);
+    final hasMovieHint = vod.typeName.contains('电影');
+    final bool? seriesHint = hasSeriesHint
+        ? true
+        : hasMovieHint
+        ? false
+        : null;
+    bool matchesIdentity(CinemetaTitle entry) =>
+        (seriesHint == null || entry.series == seriesHint) &&
+        (parsedTitle.year.isEmpty || entry.year.startsWith(parsedTitle.year));
+
     Future<CinemetaTitle?> detail(String id, bool series) => widget
         .manager
         .cinemeta
@@ -119,11 +138,9 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
 
     try {
       CinemetaTitle? candidate = selected;
-      if (candidate == null && RegExp(r'^tt[0-9]+$').hasMatch(term)) {
-        final knownMovie = _builtIn && vod.typeName == '电影';
-        final preferSeries =
-            (_builtIn && vod.typeName == '电视剧') ||
-            vod.playSources.any((source) => source.episodes.length > 1);
+      if (candidate == null && _imdbIdPattern.hasMatch(term)) {
+        final knownMovie = _builtIn && seriesHint == false;
+        final preferSeries = seriesHint == true;
         candidate = knownMovie
             ? CinemetaTitle(
                 id: term,
@@ -136,32 +153,40 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
             : await detail(term, preferSeries) ??
                   await detail(term, !preferSeries);
       } else if (candidate == null && term.isNotEmpty) {
-        final results = await widget.manager.searchCinemeta(
-          term,
-          cancelToken: request,
-        );
+        Future<List<CinemetaTitle>> search(String query) => widget.manager
+            .searchCinemeta(query, cancelToken: request);
+        final results = (await search(term)).where(matchesIdentity).toList();
         if (!mounted || revision != _lookup) return;
-        final cleanTerm = SourceManager.posterLookupKey(term);
-        final knownYear = RegExp(r'[0-9]{4}').stringMatch(vod.year);
-        final prefersSeries =
-            vod.playSources.any((s) => s.episodes.length > 1) ||
-            RegExp(r'电视剧|剧集').hasMatch(vod.typeName);
-        final prefersMovie = vod.typeName.contains('电影');
+        final titleKey = SourceManager.posterLookupKey(parsedTitle.cleanTitle);
         final exact = results.where(
-          (entry) =>
-              SourceManager.posterLookupKey(entry.title) == cleanTerm &&
-              (knownYear == null || entry.year.startsWith(knownYear)) &&
-              (!prefersSeries || entry.series) &&
-              (!prefersMovie || !entry.series),
+          (entry) => SourceManager.posterLookupKey(entry.title) == titleKey,
         );
-        if (exact.length == 1) {
+        if (exact.length == 1 &&
+            parsedTitle.year.isNotEmpty &&
+            seriesHint != null) {
           candidate = exact.single;
         } else {
+          final originalQuery = widget.searchQuery?.trim() ?? '';
+          if (term == parsedTitle.cleanTitle &&
+              originalQuery.isNotEmpty &&
+              originalQuery.toLowerCase() != term.toLowerCase()) {
+            try {
+              final seen = results.map((entry) => entry.id).toSet();
+              results.addAll(
+                (await search(
+                  originalQuery,
+                )).where((entry) => matchesIdentity(entry) && seen.add(entry.id)),
+              );
+            } catch (_) {
+              if (results.isEmpty) rethrow;
+            }
+          }
+          if (!mounted || revision != _lookup) return;
           setState(() {
             _matches = results;
             _lookupMessage = results.isEmpty
-                ? '未找到影片。试试英文原名或 IMDb 编号。'
-                : '请选择对应影片。';
+                ? '未找到匹配的电影或剧集。试试原名或 IMDb 编号。'
+                : '请确认对应的电影或剧集。';
           });
           return;
         }
@@ -174,7 +199,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
 
       if (candidate.series &&
           candidate.episodes.isEmpty &&
-          !RegExp(r'^tt[0-9]+$').hasMatch(term)) {
+          !_imdbIdPattern.hasMatch(term)) {
         candidate = await detail(candidate.id, true) ?? candidate;
       }
       if (!mounted || revision != _lookup) return;
@@ -245,7 +270,9 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
 
   Future<void> _play(TorrentSource source) async {
     final title = _title;
-    if (_task != null || _loadingSources || title == null) return;
+    if (!widget.active || _task != null || _loadingSources || title == null) {
+      return;
+    }
     final current = (_season, _episode);
     final episodes = <(int?, int?)>[
       for (final season in _episodes.values)

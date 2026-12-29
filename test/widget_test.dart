@@ -214,8 +214,15 @@ void main() {
       ))),
     ));
     await tester.pumpAndSettle();
+    final catalogRequestsBeforeOpen = requests
+        .where((path) => path.startsWith('/catalog/'))
+        .length;
     await tester.tap(find.widgetWithText(PosterCard, 'Fixture Series').first);
     await tester.pumpAndSettle();
+    final cinemetaRoute = find.byKey(const ValueKey('detail_route_cinemeta'));
+    expect(tester.widget<CupoFocusPill>(cinemetaRoute).selected, isTrue);
+    expect(requests.where((path) => path.startsWith('/catalog/')),
+        hasLength(catalogRequestsBeforeOpen));
     final pilot = find.text('Pilot BT');
     await tester.ensureVisible(pilot);
     expect(pilot, findsOneWidget);
@@ -231,6 +238,169 @@ void main() {
       '/stream/series/tt1234567:1:1.json',
       '/stream/series/tt1234567:1:2.json',
     ]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Cinemeta is a playback route and matches the subscription series',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final dir = Directory.systemTemp.createTempSync('cupox_cinemeta_route_');
+    final requests = <String>[];
+    final dio = Dio();
+    const series = {
+      'id': 'tt1234567',
+      'name': 'Fixture Series',
+      'type': 'series',
+      'releaseInfo': '2026',
+    };
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+      final path = request.uri.path;
+      requests.add(path);
+      final data = switch (path) {
+        '/catalog/movie/top/search=Fixture Special.json' => {
+          'metas': [
+            {
+              'id': 'tt7654321',
+              'name': 'Fixture Special',
+              'type': 'movie',
+              'releaseInfo': '2026',
+            },
+          ],
+        },
+        '/catalog/series/top/search=Fixture.json' => {
+          'metas': [
+            series,
+            {
+              ...series,
+              'id': 'tt1234568',
+              'name': 'Old Fixture Series',
+              'releaseInfo': '2001',
+            },
+          ],
+        },
+        '/meta/series/tt1234567.json' => {
+          'meta': {
+            ...series,
+            'videos': [
+              {'season': 1, 'episode': 1, 'title': 'Pilot'},
+              {'season': 1, 'episode': 2, 'title': 'Episode Two'},
+            ],
+          },
+        },
+        '/stream/series/tt1234567:1:1.json' => {
+          'streams': [
+            {
+              'infoHash': '0123456789abcdef0123456789abcdef01234567',
+              'title': 'Fixture BT',
+            },
+          ],
+        },
+        _ => {'metas': <Object>[]},
+      };
+      handler.resolve(
+        Response<Map<String, dynamic>>(
+          requestOptions: request, statusCode: 200, data: data,
+        ),
+      );
+    }));
+    final manager = SourceManager(
+      storage: StorageService(supportDirectory: dir),
+      cinemetaService: CinemetaService(dio: dio),
+      torrentioService: TorrentioService(dio: dio),
+    );
+    addTearDown(() {
+      manager.dispose();
+      dio.close(force: true);
+      dir.deleteSync(recursive: true);
+    });
+    await tester.runAsync(() => manager.init());
+    await tester.pumpWidget(MaterialApp(
+      theme: CupoTheme.build(),
+      home: DetailPage(
+        sourceManager: manager,
+        searchQuery: 'Fixture',
+        initialItem: const VodItem(
+          id: 'subscription-series',
+          siteKey: 'fixture',
+          siteName: 'Subscription',
+          title: 'Fixture Special',
+          year: '2026',
+          typeName: '电视剧',
+          playSources: [
+            PlaySource(
+              name: '夸克网盘',
+              episodes: [
+                PlayEpisode(
+                  name: 'Quark variant one',
+                  url: 'https://example.invalid/quark1',
+                  panProvider: 'quark',
+                  panFid: 'quark1',
+                ),
+                PlayEpisode(
+                  name: 'Quark variant two',
+                  url: 'https://example.invalid/quark2',
+                  panProvider: 'quark',
+                  panFid: 'quark2',
+                ),
+              ],
+            ),
+            PlaySource(
+              name: '百度网盘',
+              episodes: [
+                PlayEpisode(
+                  name: 'Baidu variant',
+                  url: 'https://example.invalid/baidu1',
+                  panProvider: 'baidu',
+                  panFid: 'baidu1',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final cinemetaRoute = find.byKey(const ValueKey('detail_route_cinemeta'));
+    await tester.ensureVisible(cinemetaRoute);
+    expect(find.text('播放线路'), findsOneWidget);
+    expect(find.text('夸克网盘 (2) · 未绑·点此扫码'), findsOneWidget);
+    expect(find.widgetWithText(CupoFocusPill, 'Cinemeta'), findsOneWidget);
+    expect(find.text('Torrentio'), findsNothing);
+    expect(requests, isEmpty);
+    final quarkEpisode = find.byKey(const ValueKey('detail_episode_tile_0'));
+    expect(quarkEpisode, findsOneWidget);
+
+    await tester.tap(cinemetaRoute);
+    await tester.pumpAndSettle();
+    expect(find.text('立即播放'), findsNothing);
+    expect(quarkEpisode, findsNothing);
+    expect(find.widgetWithText(ListTile, 'Fixture Special'), findsNothing);
+    expect(find.text('Old Fixture Series'), findsNothing);
+    expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
+    final match = find.widgetWithText(ListTile, 'Fixture Series');
+    await tester.ensureVisible(match);
+    await tester.tap(match);
+    await tester.pumpAndSettle();
+    final btSource = find.text('Fixture BT');
+    await tester.ensureVisible(btSource);
+    expect(btSource, findsOneWidget);
+    expect(requests.where((path) => path.startsWith('/stream/')),
+        ['/stream/series/tt1234567:1:1.json']);
+
+    final quarkRoute = find.byKey(const ValueKey('detail_route_0'));
+    await tester.ensureVisible(quarkRoute);
+    await tester.tap(quarkRoute);
+    await tester.pumpAndSettle();
+    expect(btSource, findsNothing);
+    expect(quarkEpisode, findsOneWidget);
+    await tester.tap(cinemetaRoute);
+    await tester.pumpAndSettle();
+    expect(btSource, findsOneWidget);
+    expect(requests.where((path) => path.startsWith('/stream/')), hasLength(1));
     await tester.pumpWidget(const SizedBox());
   });
 

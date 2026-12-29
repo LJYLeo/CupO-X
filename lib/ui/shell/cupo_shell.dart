@@ -659,11 +659,14 @@ class _CupoShellState extends State<CupoShell> with WidgetsBindingObserver {
       return;
     }
     final originTab = _selectedIndex;
+    final searchQuery =
+        originTab == 2 ? _searchPageKey.currentState?.activeKeyword : null;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => DetailPage(
           sourceManager: widget.sourceManager,
           initialItem: item,
+          searchQuery: searchQuery,
           onSearchSameTitle: (q) => _searchTitle(q, returnTab: originTab),
           onOpenCloudSettings: () =>
               _selectTab(5, closeRail: true, focusContent: true),

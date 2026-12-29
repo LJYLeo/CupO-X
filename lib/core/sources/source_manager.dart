@@ -1021,6 +1021,9 @@ class SourceManager extends ChangeNotifier {
           posterUrl:
               fetched.posterUrl.isNotEmpty ? fetched.posterUrl : item.posterUrl,
           remarks: fetched.remarks.isNotEmpty ? fetched.remarks : item.remarks,
+          year: fetched.year.isNotEmpty ? fetched.year : item.year,
+          typeName:
+              fetched.typeName.isNotEmpty ? fetched.typeName : item.typeName,
         );
       }
     }
