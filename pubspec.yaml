@@ -37,6 +37,8 @@ dependencies:
   cupertino_icons: ^1.0.8
 
   # Native libmpv 4K hardware-accelerated playback engine (macOS/Windows/iOS/Android)
+  libtorrent_dart:
+    path: third_party/libtorrent_dart
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
   media_kit_libs_video: ^1.0.7

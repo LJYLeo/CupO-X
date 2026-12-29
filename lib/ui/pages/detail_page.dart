@@ -14,6 +14,7 @@ import '../widgets/cinema_backdrop.dart';
 import '../widgets/episode_picker_widgets.dart';
 import '../widgets/tv_focusable.dart';
 import 'player_page.dart';
+import 'torrentio_page.dart';
 
 /// Full-bleed immersive detail page (zero mini-player window!) featuring
 /// `CinemaBackdrop`, metadata & expandable synopsis, primary red Play/Resume
@@ -811,6 +812,15 @@ class _DetailPageState extends State<DetailPage> {
           },
           icon: const Icon(Icons.play_arrow_rounded, size: 22),
           label: Text(primaryLabel),
+        ),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => TorrentioPage(vod: _vod, manager: widget.sourceManager),
+            ),
+          ),
+          icon: const Icon(Icons.hub_outlined, size: 18),
+          label: const Text('Torrentio'),
         ),
         OutlinedButton.icon(
           onPressed: _toggleFavorite,

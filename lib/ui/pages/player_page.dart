@@ -3307,6 +3307,8 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _persistWatchProgress({bool periodic = false}) async {
+    // A loopback BT URL expires as soon as the player closes.
+    if (widget.vod?.siteKey == '__torrentio') return;
     final vod = widget.vod;
     final ep = _currentEpisode;
     if (vod == null || ep == null) return;
