@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/cloud/pan_resolver.dart';
+import '../../core/metadata/imdb_poster.dart';
 import '../../core/metadata/media_meta_service.dart';
 import '../../core/models/vod_item.dart';
 import '../../core/utils/poster_url_sanitizer.dart';
@@ -125,6 +126,31 @@ class _PosterCardState extends State<PosterCard> {
   bool _focused = false;
   String? _reportedInvalidUrl;
 
+  String? _imdbUrl;
+  bool _resolvingPoster = false;
+  int _posterGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolvePoster();
+  }
+
+  void _resolvePoster() {
+    final generation = ++_posterGeneration;
+    _imdbUrl = null;
+    final id = ImdbPoster.idFor(widget.posterUrl.trim());
+    _resolvingPoster = id != null && widget.debugImageProvider == null;
+    if (!_resolvingPoster) return;
+    ImdbPoster.resolve(id!).then((url) {
+      if (!mounted || generation != _posterGeneration) return;
+      setState(() {
+        _imdbUrl = url;
+        _resolvingPoster = false;
+      });
+    });
+  }
+
   bool get _active => _hovered || _focused;
 
   void _notifyPosterInvalid(String url) {
@@ -142,7 +168,9 @@ class _PosterCardState extends State<PosterCard> {
   @override
   void didUpdateWidget(covariant PosterCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.posterUrl.trim() != widget.posterUrl.trim()) {
+    if (oldWidget.posterUrl.trim() != widget.posterUrl.trim() ||
+        oldWidget.debugImageProvider != widget.debugImageProvider) {
+      _resolvePoster();
       _reportedInvalidUrl = null;
     }
   }
@@ -445,7 +473,9 @@ class _PosterCardState extends State<PosterCard> {
   }
 
   Widget _buildPosterImage() {
-    final url = widget.posterUrl.trim();
+    if (_resolvingPoster) return _buildPlaceholder();
+    final generation = _posterGeneration;
+    final url = _imdbUrl ?? widget.posterUrl.trim();
     if (widget.debugImageProvider == null &&
         PosterUrlSanitizer.isPlaceholderUrl(url)) {
       return _buildPlaceholder();
@@ -464,9 +494,17 @@ class _PosterCardState extends State<PosterCard> {
       return _GuardedPosterImage(
         imageProvider: ResizeImage.resizeIfNeeded(width, null, provider),
         placeholder: _buildPlaceholder(),
-        onInvalidImage: () => _notifyPosterInvalid(
-          url.isNotEmpty ? url : 'debug://poster',
-        ),
+        onInvalidImage: () {
+          if (_imdbUrl == null) {
+            _notifyPosterInvalid(url.isNotEmpty ? url : 'debug://poster');
+            return;
+          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && generation == _posterGeneration) {
+              setState(() => _imdbUrl = null);
+            }
+          });
+        },
       );
     });
   }
