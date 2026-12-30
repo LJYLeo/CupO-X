@@ -84,8 +84,7 @@ class SearchPageState extends State<SearchPage> {
   final _cards = List.generate(3, (_) => <(SearchChunk, int)>[]);
   bool _frameQueued = false;
   final Set<String> _doubanAttemptedKeys = {};
-  final Queue<({String key, String title, String year})> _doubanQueue =
-      Queue<({String key, String title, String year})>();
+  final _doubanQueue = Queue<({String key, String title, String year, VodItem? group})>();
   int _doubanInFlight = 0;
   int _searchSeq = 0;
   late int _catalogRevision;
@@ -101,9 +100,10 @@ class SearchPageState extends State<SearchPage> {
   bool? _seriesFilter;
 
   final _directGroups = DirectGroups();
+  final _covers = AggregatePosters();
   List<VodItem> backupsFor(VodItem item) => _selectedSiteFilter.isEmpty
       ? _directGroups.alternatives(item) : const [];
-  ({String label, bool mixed}) _badge(VodItem item, SearchChunk chunk) {
+  ({String label, bool mixed, String poster}) _badge(VodItem item, SearchChunk chunk) {
     final others = backupsFor(item);
     final mixed = others.any((other) {
       final source = _bySite[other.siteKey];
@@ -112,6 +112,10 @@ class SearchPageState extends State<SearchPage> {
     return (
       label: others.isEmpty ? item.siteName : '${others.length + 1} 个片源',
       mixed: mixed,
+      poster: _selectedSiteFilter.isEmpty && _directGroups.contains(item) &&
+              _covers.isGroup(item)
+          ? _covers.preferred(item)
+          : item.posterUrl,
     );
   }
 
@@ -178,6 +182,7 @@ class SearchPageState extends State<SearchPage> {
     if (!mounted) return;
     if (_catalogRevision != widget.sourceManager.catalogRevision) {
       _catalogRevision = widget.sourceManager.catalogRevision;
+      _covers.clear();
       _resetResults();
     } else {
       setState(() {});
@@ -437,6 +442,7 @@ class SearchPageState extends State<SearchPage> {
     void finish() {
       if (!mounted || currentSearchSeq != _searchSeq || !_isSearching) return;
       _isSearching = false;
+      _scheduleDoubanPosterBackfills(currentSearchSeq);
       _publish();
     }
 
@@ -462,7 +468,14 @@ class SearchPageState extends State<SearchPage> {
         final supported = widget.sourceManager.sites.any((s) =>
             s.key == chunk.siteKey && (s.type == SiteType.cmsJson || s.type == SiteType.cmsXml || s.type == SiteType.panHtml));
         for (var i = 0; i < chunk.items.length; i++) {
-          if (supported && !_directGroups.showCard(chunk.items[i], allowDeferred: true)) continue;
+          if (supported) {
+            final item = chunk.items[i];
+            _covers.add(item);
+            if (!_directGroups.showCard(item, allowDeferred: true)) {
+              _queueGroupPoster(item);
+              continue;
+            }
+          }
           _cards[group].add((chunk, i));
         }
         _publish(immediate: first);
@@ -488,6 +501,7 @@ class SearchPageState extends State<SearchPage> {
     _posters = SearchPosterIndex();
     _bySite.clear();
     _directGroups.clear();
+    _covers.beginSearch();
     for (final group in _groups) {
       group.clear();
     }
@@ -515,9 +529,23 @@ class SearchPageState extends State<SearchPage> {
   }
 
   void _handlePosterInvalid(String badUrl) {
-    if (!mounted || !_posters.reject(badUrl.trim())) return;
+    if (!mounted) return;
+    final changed = _covers.reject(badUrl.trim());
+    if (!_posters.reject(badUrl.trim()) && !changed) return;
     _publish();
     _scheduleDoubanPosterBackfills(_searchSeq);
+  }
+
+  void _queueGroupPoster(VodItem item) {
+    _covers.markGroup(item);
+    final storage = widget.sourceManager.storage;
+    if (!storage.isInitialized || !storage.doubanScrapeEnabled) return;
+    final key = directIdentity(item);
+    if (key == null || _doubanAttemptedKeys.length >= _maxDoubanBackfillsPerSearch ||
+        !_doubanAttemptedKeys.add('group:$key')) {
+      return;
+    }
+    _doubanQueue.addFirst((key: key, title: item.title, year: item.year, group: item));
   }
 
   void _scheduleDoubanPosterBackfills(int seq) {
@@ -527,13 +555,17 @@ class SearchPageState extends State<SearchPage> {
       return;
     }
 
+    // Leave room for grouped titles while slower sites are still returning.
+    final limit = _isSearching
+        ? _maxDoubanBackfillsPerSearch ~/ 2
+        : _maxDoubanBackfillsPerSearch;
     for (final entry in _posters.missing) {
-      if (_doubanAttemptedKeys.length >= _maxDoubanBackfillsPerSearch) break;
+      if (_doubanAttemptedKeys.length >= limit) break;
       if (!_doubanAttemptedKeys.add(entry.key)) continue;
       final item = entry.value;
       final title = TitleCleaner.cleanTitle(item.title);
       if (title.isEmpty) continue;
-      _doubanQueue.add((key: entry.key, title: title, year: item.year));
+      _doubanQueue.add((key: entry.key, title: title, year: item.year, group: null));
     }
 
     _drainDoubanPosterQueue(seq);
@@ -543,16 +575,23 @@ class SearchPageState extends State<SearchPage> {
     while (_doubanInFlight < _maxDoubanBackfillConcurrency &&
         _doubanQueue.isNotEmpty) {
       final job = _doubanQueue.removeFirst();
-      if (!_posters.needsPoster(job.key)) continue;
+      final group = job.group;
+      if (group == null && !_posters.needsPoster(job.key)) continue;
       _doubanInFlight++;
+      final service = widget.sourceManager.mediaMetaService;
+      final lookup = group != null
+          ? service.aggregatePoster(job.title, job.year, isSeriesVod(group)!)
+          : service.fetchMeta(job.title, rawYear: job.year).then((meta) {
+              if (job.year.isNotEmpty && meta?.year != job.year) return '';
+              return meta?.posterUrl.trim() ?? '';
+            });
       unawaited(
-        widget.sourceManager.mediaMetaService
-            .fetchMeta(job.title, rawYear: job.year)
-            .then((meta) {
+        lookup.then((url) {
           if (!mounted || seq != _searchSeq) return;
-          if (job.year.isNotEmpty && meta?.year != job.year) return;
-          final rawPoster = meta?.posterUrl.trim() ?? '';
-          if (_posters.supply(job.key, rawPoster)) _publish();
+          final changed = group == null
+              ? _posters.supply(job.key, url)
+              : _covers.supply(group, url);
+          if (changed) _publish();
         }).catchError((_) {
           // Silent best-effort fallback; keep placeholder intact.
         }).whenComplete(() {
@@ -1240,7 +1279,7 @@ class SearchPageState extends State<SearchPage> {
                           return PosterCard(
                             focusNode: idx == 0 ? _firstResultFocusNode : null,
                             title: item.title,
-                            posterUrl: item.posterUrl,
+                            posterUrl: badge.poster,
                             remarks: _resultRemark(item),
                             score: item.score,
                             siteBadge: badge.label,
@@ -1636,7 +1675,7 @@ class SearchPageState extends State<SearchPage> {
                     return PosterCard(
                       focusNode: idx == 0 ? _firstResultFocusNode : null,
                       title: item.title,
-                      posterUrl: item.posterUrl,
+                      posterUrl: badge.poster,
                       remarks: _resultRemark(item),
                       score: item.score,
                       siteBadge: badge.label,

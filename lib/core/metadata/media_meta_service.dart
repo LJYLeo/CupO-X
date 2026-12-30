@@ -147,7 +147,30 @@ class MediaMetaService {
   // Keyless Douban Mobile Rexxar Pipeline (CupO 2.0.6)
   // ---------------------------------------------------------------------------
 
-  Future<_ScrapeOutcome> _scrapeDouban(ParsedTitle parsed) async {
+  /// Keep exact poster lookups separate from fuzzy detail/TMDB cache entries.
+  Future<String> aggregatePoster(String title, String year, bool series) async {
+    if (!storage.doubanScrapeEnabled) return '';
+    final parsed = TitleCleaner.parse(title, year);
+    if (parsed.cleanTitle.isEmpty || parsed.year.isEmpty) return '';
+    final kind = series ? 'tv' : 'movie';
+    final key = 'poster|$kind|${parsed.cacheKey}';
+    final cached = await storage.readMediaMeta(key);
+    if (cached != null) return cached.posterUrl;
+    final result = await _scrapeDouban(parsed, posterKind: kind);
+    final meta = result.meta;
+    if (meta == null || meta.posterUrl.isEmpty) return '';
+    if (Uri.tryParse(meta.posterUrl)?.hasQuery == false) {
+      await storage.writeMediaMeta(key, meta);
+    }
+    return meta.posterUrl;
+  }
+
+  Future<_ScrapeOutcome> _scrapeDouban(ParsedTitle parsed, {String? posterKind}) async {
+    bool matches(Object? target, Object? kind) =>
+        target is Map && kind == posterKind &&
+        target['year']?.toString().trim() == parsed.year &&
+        TitleCleaner.normalizeKey(target['title']?.toString() ?? '') ==
+            TitleCleaner.normalizeKey(parsed.cleanTitle);
     try {
       final encodedQ = Uri.encodeQueryComponent(parsed.cleanTitle);
       var doubanId = '';
@@ -169,7 +192,11 @@ class MediaMetaService {
         if (decoded is Map) {
           final items = decoded['items'];
           if (items is List && items.isNotEmpty) {
-            final best = _pickBestDoubanRexxar(items, parsed);
+            final best = _pickBestDoubanRexxar(
+              posterKind == null ? items : items.where((e) =>
+                  e is Map && matches(e['target'], e['target_type'])).toList(),
+              parsed,
+            );
             if (best != null) {
               doubanId = (best['id'] ?? '').toString().trim();
               kind =
@@ -198,7 +225,11 @@ class MediaMetaService {
             receiveTimeout: const Duration(seconds: 8),
           );
           if (decoded is List && decoded.isNotEmpty) {
-            final best = _pickBestDoubanSuggest(decoded, parsed);
+            final best = _pickBestDoubanSuggest(
+              posterKind == null ? decoded : decoded.where((e) =>
+                  e is Map && matches(e, e['type'])).toList(),
+              parsed,
+            );
             if (best != null) {
               doubanId = (best['id'] ?? '').toString().trim();
               kind =
@@ -227,6 +258,24 @@ class MediaMetaService {
         doubanId,
         referer,
       );
+      if (posterKind != null) {
+        // Search thumbnails can be small, expiring signed URLs.
+        if (detail != null && matches(detail, kind)) {
+          final large = _extractDoubanPoster(detail);
+          if (large.isNotEmpty) bestPoster = large;
+        }
+        return _ScrapeOutcome(
+          meta: MediaMeta(
+            cleanTitle: parsed.cleanTitle,
+            year: bestYear,
+            doubanId: doubanId,
+            posterUrl: PosterUrlSanitizer.sanitize(bestPoster),
+            cachedAt: DateTime.now().millisecondsSinceEpoch,
+          ),
+          networkError: false,
+        );
+      }
+
       if (detail == null) {
         final alt = kind == 'movie' ? 'tv' : 'movie';
         detail = await _fetchDoubanDetail(alt, doubanId, referer);

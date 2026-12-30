@@ -1,5 +1,6 @@
 import '../models/vod_item.dart';
 import '../utils/media_type.dart';
+import '../utils/poster_url_sanitizer.dart';
 import '../utils/title_cleaner.dart';
 
 final _year = RegExp(r'^(19|20)\d\d$');
@@ -50,6 +51,8 @@ class DirectGroups {
     _byVod[item.vodKey] = group;
     return group.length == 1;
   }
+
+  bool contains(VodItem item) => _byVod.containsKey(item.vodKey);
 
   List<VodItem> alternatives(VodItem item) => [
     for (final v in _byVod[item.vodKey] ?? const <VodItem>[])
@@ -143,4 +146,90 @@ int? correspondingEpisode(PlaySource current, int index, PlaySource target) {
     if (matched != null) return (route: i, episode: matched);
   }
   return null;
+}
+
+/// Session cache for aggregate cards only. Never replace a site's own artwork.
+class AggregatePosters {
+  final _candidates = <String, Map<String, int>>{};
+  final _blocked = <String>{};
+  final _groups = <String>{};
+
+  void markGroup(VodItem item) {
+    final key = directIdentity(item);
+    if (key != null && _groups.add(key) && _groups.length > 256) {
+      _groups.remove(_groups.first);
+    }
+  }
+
+  bool isGroup(VodItem item) => _groups.contains(directIdentity(item));
+
+  void clear() {
+    _candidates.clear();
+    _groups.clear();
+    _blocked.clear();
+  }
+
+  void beginSearch() {
+    _blocked.clear();
+    // Keep the best previous cover even if its site times out this time.
+    for (final choices in _candidates.values) {
+      final best = _best(choices);
+      choices.removeWhere((url, _) => url != best);
+    }
+  }
+
+  void add(VodItem item) => _offer(item, item.posterUrl, false);
+
+  bool supply(VodItem item, String url) => _offer(item, url, true);
+
+  bool _offer(VodItem item, String raw, bool matched) {
+    final key = directIdentity(item);
+    final url = PosterUrlSanitizer.sanitize(raw);
+    if (key == null || url.isEmpty || _blocked.contains(url)) return false;
+    final host = Uri.tryParse(url)?.host ?? '';
+    bool from(String domain) => host == domain || host.endsWith('.$domain');
+    final rank = matched
+        ? 4
+        : from('doubanio.com') || from('douban.com')
+        ? 3
+        : from('tmdb.org')
+        ? 2
+        : host.startsWith('gimg') && from('baidu.com')
+        ? 0
+        : 1;
+    final choices = _candidates.remove(key) ?? <String, int>{};
+    _candidates[key] = choices;
+    if (_candidates.length > 256) _candidates.remove(_candidates.keys.first);
+    if ((choices[url] ?? -1) >= rank) return false;
+    choices[url] = rank;
+    return true;
+  }
+
+  String _best(Map<String, int> choices) {
+    var best = '';
+    var rank = -1;
+    for (final entry in choices.entries) {
+      if (entry.value > rank ||
+          (entry.value == rank && entry.key.compareTo(best) < 0)) {
+        best = entry.key;
+        rank = entry.value;
+      }
+    }
+    return best;
+  }
+
+  String preferred(VodItem item) {
+    final choices = _candidates[directIdentity(item)];
+    if (choices != null && choices.isNotEmpty) return _best(choices);
+    return _blocked.contains(item.posterUrl) ? '' : item.posterUrl;
+  }
+
+  bool reject(String url) {
+    _blocked.add(url);
+    var changed = false;
+    for (final choices in _candidates.values) {
+      if (choices.remove(url) != null) changed = true;
+    }
+    return changed;
+  }
 }
