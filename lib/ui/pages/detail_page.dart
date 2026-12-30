@@ -78,19 +78,25 @@ class DetailPage extends StatefulWidget {
     return null;
   }
 
-  /// Formats a numbered cloud video like Cinemeta and condenses other labels.
+  /// Preserves Quark filenames and formats other episode labels.
   static String formatEpisodeChipLabel(
     PlayEpisode ep, {
     PlaySource? source,
     int index = 0,
     int maxLen = 34,
   }) {
-    final code = _panEpisodeCode(ep, 1);
-    if (code != null) return code;
     final provider = detectPanProviderForEpisode(ep) ??
         (source != null ? detectPanProviderForSource(source) : null);
+    if (ep.isExpandedPanFile && provider == PanProvider.quark) {
+      return _originalFileName(ep);
+    }
+    final code = _panEpisodeCode(ep, 1);
+    if (code != null) return code;
     return _resolvedLabel(ep, provider, index, maxLen);
   }
+
+  static String _originalFileName(PlayEpisode episode) =>
+      episode.panFileName.isEmpty ? episode.name : episode.panFileName;
 
   static String? _panEpisodeCode(PlayEpisode ep, int defaultSeason) {
     if (!ep.isExpandedPanFile) return null;
@@ -320,9 +326,13 @@ class EpisodeRouteLabels {
     }
     labels = List.generate(source.episodes.length, (i) {
       final ep = source.episodes[i];
+      final episodeProvider = providers[i] ?? provider;
+      if (ep.isExpandedPanFile && episodeProvider == PanProvider.quark) {
+        return DetailPage._originalFileName(ep);
+      }
       final code = codes[i];
       if (code == null) {
-        return DetailPage._resolvedLabel(ep, providers[i] ?? provider, i, 160);
+        return DetailPage._resolvedLabel(ep, episodeProvider, i, 160);
       }
       if (counts[code] == 1) return code;
       return DetailPage._formatEpisodeLabel(

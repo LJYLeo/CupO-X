@@ -368,12 +368,16 @@ void main() {
                 url: 'https://example.invalid/quark1',
                 panProvider: 'quark',
                 panFid: 'quark1',
+                panFileName:
+                    numbered ? 'Fixture Series - S01E01 (2160p).mkv' : '',
               ),
               PlayEpisode(
                 name: numbered ? 'S01E02.mkv' : 'Quark variant two',
                 url: 'https://example.invalid/quark2',
                 panProvider: 'quark',
                 panFid: 'quark2',
+                panFileName:
+                    numbered ? 'Fixture Series - S01E02 (2160p).mkv' : '',
               ),
             ],
           ),
@@ -438,11 +442,16 @@ void main() {
     await tester.tap(quarkRoute);
     await tester.pumpAndSettle();
     expect(quarkEpisode, findsOneWidget);
-    expect(find.descendant(of: quarkEpisode, matching: find.text('S01E01')),
-        findsOneWidget);
+    expect(
+      find.descendant(
+        of: quarkEpisode,
+        matching: find.text('Fixture Series - S01E01 (2160p).mkv'),
+      ),
+      findsOneWidget,
+    );
     expect(find.descendant(
         of: find.byKey(const ValueKey('detail_episode_tile_1')),
-        matching: find.text('S01E02')), findsOneWidget);
+        matching: find.text('Fixture Series - S01E02 (2160p).mkv')), findsOneWidget);
     expect(find.text('Fixture Series · 2026 · 剧集'), findsNothing);
     expect(find.text('BT 播放'), findsNothing);
     await tester.tap(torrentioSource);
@@ -478,6 +487,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('BT 播放'), findsNothing);
     expect(find.byKey(const ValueKey('detail_route_0')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('detail_episode_tile_0')),
+        matching: find.text('Quark variant one'),
+      ),
+      findsOneWidget,
+    );
     await tester.pumpWidget(const SizedBox());
   });
 

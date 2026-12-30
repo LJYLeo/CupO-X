@@ -82,7 +82,10 @@ void main() {
               '/stream/series/tt1234567:1:2.json' => {
                 'streams': [
                   _source('Episode Two 4K'),
-                  _source('Episode Two 1080p'),
+                  {
+                    ..._source('Episode Two 1080p'),
+                    'behaviorHints': {'filename': 'Fixture.S01E02.1080p.mkv'},
+                  },
                 ],
               },
               _ => <String, dynamic>{},
@@ -164,6 +167,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('S01E02 · 片源'), findsOneWidget);
+      expect(find.text('Fixture.S01E02.1080p.mkv'), findsOneWidget);
       PlayerPage.debugPlayback(
         tester.state(find.byType(PlayerPage)),
         position: const Duration(minutes: 25, seconds: 36),

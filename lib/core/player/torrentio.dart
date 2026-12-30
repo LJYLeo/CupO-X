@@ -117,6 +117,7 @@ class TorrentSource {
     required this.label,
     required this.magnet,
     this.fileIndex,
+    this.fileName,
     this.publicDiscovery = false,
     this.resolution,
     this.seeders,
@@ -139,6 +140,7 @@ class TorrentSource {
   final String label;
   final String magnet;
   final int? fileIndex;
+  final String? fileName;
 
   static List<TorrentSource> parse(
     Map<String, dynamic> json, {
@@ -162,6 +164,9 @@ class TorrentSource {
         continue;
       }
       final fileIndex = rawFileIndex as int?;
+      final hints = stream['behaviorHints'];
+      final rawFileName = hints is Map ? hints['filename'] : null;
+      final fileName = rawFileName is String ? rawFileName.trim() : '';
 
       final title = stream['title'];
       final name = stream['name'];
@@ -209,6 +214,7 @@ class TorrentSource {
           label: label,
           magnet: 'magnet:?${magnetParts.join('&')}',
           fileIndex: fileIndex,
+          fileName: fileName.isEmpty ? null : fileName,
         ),
       );
     }

@@ -33,12 +33,14 @@ class _RetryPanResolver extends PanResolver {
         url: 'https://pan.quark.cn/s/fixture-share-one',
         panProvider: 'quark',
         panFid: 'file-fid-two',
+        panFileName: 'Fixture Series - S01E02.mkv',
       ),
       PlayEpisode(
         name: 'Fixture_s1e1_1080p.mkv',
         url: 'https://pan.quark.cn/s/fixture-share-one',
         panProvider: 'quark',
         panFid: 'file-fid-one',
+        panFileName: 'Fixture Series - S01E01.mkv',
         panFileSizeBytes: 9878424781,
       ),
     ];
@@ -142,8 +144,8 @@ void main() {
       );
       expect(expandedRoute.label, contains('2 个视频 · 2 个目录'));
       expect(find.text('更新至第2集'), findsOneWidget);
-      final first = find.text('S01E01');
-      final second = find.text('S01E02');
+      final first = find.text('Fixture Series - S01E01.mkv');
+      final second = find.text('Fixture Series - S01E02.mkv');
       expect(first, findsOneWidget);
       expect(second, findsOneWidget);
       final firstTile = find.ancestor(

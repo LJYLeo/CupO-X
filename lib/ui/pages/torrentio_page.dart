@@ -612,19 +612,27 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
         ),
         child: ListView.builder(
           itemCount: sources.length,
-          itemBuilder: (_, index) => ListTile(
-            autofocus:
-                current == sources[index] || (current == null && index == 0),
-            leading: Icon(
-              current == sources[index]
-                  ? Icons.play_circle_filled
-                  : Icons.play_circle_outline,
-            ),
-            title: Text(sources[index].label),
-            subtitle: index == 0 ? const Text('默认片源') : null,
-            selected: current == sources[index],
-            onTap: () => Navigator.of(context).pop(index),
-          ),
+          itemBuilder: (_, index) {
+            final source = sources[index];
+            final fileName = source.fileName;
+            return ListTile(
+              autofocus: current == source || (current == null && index == 0),
+              leading: Icon(
+                current == source
+                    ? Icons.play_circle_filled
+                    : Icons.play_circle_outline,
+              ),
+              title: Text(source.label),
+              subtitle: index == 0 || fileName != null
+                  ? Text([
+                      if (index == 0) '默认片源',
+                      ?fileName,
+                    ].join('\n'))
+                  : null,
+              selected: current == source,
+              onTap: () => Navigator.of(context).pop(index),
+            );
+          },
         ),
       ),
       actions: [
@@ -730,13 +738,12 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (_sources?.length != 1)
-                  TextButton(
-                    onPressed: busy || _loadingSources
-                        ? null
-                        : () => _selectEpisode(_episode, chooseSource: true),
-                    child: const Text('换片源'),
-                  ),
+                TextButton(
+                  onPressed: busy || _loadingSources
+                      ? null
+                      : () => _selectEpisode(_episode, chooseSource: true),
+                  child: Text(_sources?.length == 1 ? '查看片源' : '换片源'),
+                ),
               ],
             ),
           const Text(
