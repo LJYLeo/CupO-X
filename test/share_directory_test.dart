@@ -113,7 +113,9 @@ void main() {
         find.byKey(const ValueKey('detail_route_0')),
       );
       expect(route.label, contains('3 个目录'));
-      expect(find.textContaining('更新至第2集'), findsNothing);
+      expect(find.text('资源来源'), findsOneWidget);
+      expect(find.text('播放线路'), findsOneWidget);
+      expect(find.text('更新至第2集'), findsOneWidget);
       expect(
         tester.widget<CupoFocusPill>(find.byKey(ValueKey(item.vodKey))).label,
         '玩偶哥哥 4K',
@@ -137,6 +139,7 @@ void main() {
         find.byKey(const ValueKey('detail_route_0')),
       );
       expect(expandedRoute.label, contains('2 个视频 · 2 个目录'));
+      expect(find.text('更新至第2集'), findsOneWidget);
       final first = find.text('S01E01');
       final second = find.text('S01E02');
       expect(first, findsOneWidget);

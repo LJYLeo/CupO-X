@@ -366,7 +366,7 @@ class EpisodeRouteLabels {
 class _DetailPageState extends State<DetailPage> {
   static const int _pageChunkSize = 20;
   static final _episodeProgress = RegExp(
-    r'^(?:更新(?:至|到)?\s*第?|全\s*)\s*\d+\s*[集话期]$',
+    r'^(?:更新(?:至|到)?\s*第?|全\s*)\s*(\d+)\s*([集话期])$',
   );
 
   late VodItem _vod;
@@ -401,7 +401,12 @@ class _DetailPageState extends State<DetailPage> {
     final results = await probe.run(urls);
     if (!mounted) return;
     setState(() => _probe = null);
-    if (_routeVod != vod || _isOpeningPlayer || originalIndex != _selectedRouteIndex) return;
+    if (_routeVod != vod ||
+        _showTorrentio ||
+        _isOpeningPlayer ||
+        originalIndex != _selectedRouteIndex) {
+      return;
+    }
     final best = results.entries.isEmpty ? null : results.entries.reduce(
         (a, b) => a.value <= b.value ? a : b).key;
     setState(() {
@@ -429,16 +434,17 @@ class _DetailPageState extends State<DetailPage> {
   bool _reversedOrder = false;
   int _selectedRouteIndex = 0;
   int _selectedChunkIndex = 0;
-  bool _selectedCinemeta = false;
-  bool _openedCinemeta = false;
+  bool _selectedTorrentio = false;
+  bool _openedTorrentio = false;
   VodItem? _subscription;
   VodItem get _routeVod => _subscription ?? _vod;
   int get _defaultSeason => episodeHint(_routeVod.title).season ?? 1;
   int _requestId = 0;
   String? _pendingKey;
   bool get _isCinemeta => _vod.siteKey == CinemetaService.siteKey;
-  bool get _showCinemeta =>
-      widget.sourceManager.torrentioEnabled && ((_isCinemeta && _subscription == null) || _selectedCinemeta);
+  bool get _showTorrentio =>
+      widget.sourceManager.torrentioEnabled &&
+      ((_isCinemeta && _subscription == null) || _selectedTorrentio);
 
   @override
   void initState() {
@@ -465,6 +471,13 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _chooseSubscription(VodItem hit) async {
     if (_pendingKey == hit.vodKey || _isOpeningPlayer) return;
     final request = ++_requestId;
+    if (_subscription?.vodKey == hit.vodKey) {
+      setState(() {
+        _pendingKey = null;
+        _selectedTorrentio = false;
+      });
+      return;
+    }
     setState(() => _pendingKey = hit.vodKey);
     try {
       final detail = await widget.sourceManager.loadDetail(hit);
@@ -478,10 +491,11 @@ class _DetailPageState extends State<DetailPage> {
       }
       setState(() {
         _subscription = _withOrderedRoutes(detail);
-        _selectedCinemeta = false;
+        _selectedTorrentio = false;
         _selectedRouteIndex = 0;
         _selectedChunkIndex = 0;
         _reversedOrder = false;
+        _latencies = const {};
         _refreshLocalState();
       });
     } catch (_) {
@@ -522,8 +536,7 @@ class _DetailPageState extends State<DetailPage> {
     }).catchError((_) {});
 
     try {
-      final detailed = withBackups(
-          _withOrderedRoutes(await detailFuture), widget.backups);
+      final detailed = _withOrderedRoutes(await detailFuture);
       if (!mounted) return;
       setState(() {
         _vod = detailed;
@@ -537,7 +550,6 @@ class _DetailPageState extends State<DetailPage> {
       if (mounted) {
         setState(() {
           _isLoadingDetail = false;
-          _vod = withBackups(_vod, widget.backups);
           _refreshLocalState();
           _detailError = '详情加载失败：$e';
         });
@@ -576,7 +588,7 @@ class _DetailPageState extends State<DetailPage> {
       final expanded = await widget.sourceManager.expandPanRoute(source);
       if (!mounted || _routeVod != vod) return;
       if (identical(expanded, source)) {
-        if (!_showCinemeta && _selectedRouteIndex == routeIndex &&
+        if (!_showTorrentio && _selectedRouteIndex == routeIndex &&
             ModalRoute.of(context)?.isCurrent != false) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('未能读取网盘视频，请重试或切换线路')),
@@ -645,7 +657,7 @@ class _DetailPageState extends State<DetailPage> {
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage.vod(
             sourceManager: widget.sourceManager,
-            vod: vod,
+            vod: _subscription == null ? withBackups(vod, widget.backups) : vod,
             initialRouteIndex: routeIndex,
             initialEpisodeIndex: videoIndex,
             initialPositionMs: positionMs,
@@ -844,8 +856,6 @@ class _DetailPageState extends State<DetailPage> {
                                           _MetaPill(text: _vod.area),
                                         if (_vod.typeName.isNotEmpty)
                                           _MetaPill(text: _vod.typeName),
-                                        if (_vod.siteName.isNotEmpty)
-                                          _MetaPill(text: _vod.siteName),
                                         if (showRemarkPill)
                                           _MetaPill(text: cleanRemark),
                                       ],
@@ -874,22 +884,6 @@ class _DetailPageState extends State<DetailPage> {
                         children: [
                           const SizedBox(height: 8),
                           _buildActionBar(),
-                          if (widget.choices.length > 1) ...[
-                            const SizedBox(height: 14),
-                            Wrap(spacing: 8, runSpacing: 8, children: [
-                              for (final hit in widget.choices)
-                                CupoFocusPill(
-                                  key: ValueKey(hit.vodKey),
-                                  label: _choiceLabel(hit),
-                                  selected: hit.vodKey == widget.initialItem.vodKey,
-                                  onSelect: () {
-                                    if (hit.vodKey != widget.initialItem.vodKey) {
-                                      widget.onChoose?.call(hit);
-                                    }
-                                  },
-                                ),
-                            ]),
-                          ],
                           if (cleanDirector.isNotEmpty ||
                               cleanActor.isNotEmpty) ...[
                             const SizedBox(height: 18),
@@ -967,6 +961,8 @@ class _DetailPageState extends State<DetailPage> {
                             ),
                           ],
                           const SizedBox(height: 24),
+                          _buildResourceSources(),
+                          const SizedBox(height: 8),
                           _buildPlaybackRoutes(activeSource),
                           const SizedBox(height: 48),
                         ],
@@ -1044,7 +1040,11 @@ class _DetailPageState extends State<DetailPage> {
 
   String _choiceLabel(VodItem hit) {
     final siblings = widget.choices.where((v) => v.siteKey == hit.siteKey).toList();
-    if (siblings.length == 1) return hit.siteName;
+    if (siblings.length <= 1) {
+      return hit.title.contains('臻彩') && !hit.siteName.contains('臻彩')
+          ? '${hit.siteName} · 臻彩'
+          : hit.siteName;
+    }
     final edition = _choiceEdition(hit);
     if (edition.isNotEmpty) return '${hit.siteName} · $edition';
     if (siblings.where((v) => _choiceEdition(v).isEmpty).length == 1) {
@@ -1078,7 +1078,7 @@ class _DetailPageState extends State<DetailPage> {
       spacing: 12,
       runSpacing: 10,
       children: [
-        if (!_showCinemeta && (route == null || firstVideo != null))
+        if (!_showTorrentio && (route == null || firstVideo != null))
           FilledButton.icon(
             autofocus: true,
             onPressed: () {
@@ -1116,7 +1116,7 @@ class _DetailPageState extends State<DetailPage> {
           icon: const Icon(Icons.search_rounded, size: 18),
           label: const Text('搜同名'),
         ),
-        if (!_showCinemeta && firstVideo != null)
+        if (!_showTorrentio && firstVideo != null)
           OutlinedButton.icon(
             onPressed: () => setState(() => _reversedOrder = !_reversedOrder),
             icon: const Icon(Icons.swap_vert_rounded, size: 18),
@@ -1126,14 +1126,101 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  Widget _buildResourceSources() {
+    final hasTorrentio = widget.sourceManager.torrentioEnabled;
+    final showTorrentio = _showTorrentio;
+    final remark = TitleCleaner.cleanRemarks(_routeVod.remarks);
+    final progress = showTorrentio ? null : _episodeProgress.firstMatch(remark);
+    final choices = [
+      if (!widget.choices.any((hit) => hit.vodKey == _vod.vodKey)) _vod,
+      ...widget.choices,
+    ].where((hit) => hit.siteKey != CinemetaService.siteKey).toList();
+    final torrentio = hasTorrentio
+        ? CupoFocusPill(
+            key: const ValueKey('detail_source_torrentio'),
+            label: 'Torrentio',
+            selected: showTorrentio,
+            onSelect: () => setState(() {
+              _requestId++;
+              _pendingKey = null;
+              _selectedTorrentio = true;
+              _openedTorrentio = true;
+            }),
+          )
+        : null;
+    final matchSubscriptions = _isCinemeta &&
+        widget.sourceManager.sites.any((s) => s.enabled && s.searchable);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text(
+              '资源来源',
+              style: TextStyle(
+                color: CupoColors.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Flexible(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: matchSubscriptions
+                    ? SubscriptionMatches(
+                        manager: widget.sourceManager,
+                        title: _vod,
+                        query: widget.searchQuery,
+                        leading: torrentio,
+                        selectedKey: showTorrentio ? null : _subscription?.vodKey,
+                        onSelect: _chooseSubscription,
+                      )
+                    : Wrap(
+                        spacing: 10,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          for (final hit in choices)
+                            if (choices.length == 1 && !hasTorrentio)
+                              _MetaPill(text: _choiceLabel(hit))
+                            else
+                              CupoFocusPill(
+                                key: ValueKey(hit.vodKey),
+                                label: _choiceLabel(hit),
+                                selected: !showTorrentio && hit.vodKey == _vod.vodKey,
+                                onSelect: () {
+                                  if (hit.vodKey != _vod.vodKey) {
+                                    widget.onChoose?.call(hit);
+                                  } else if (showTorrentio) {
+                                    setState(() => _selectedTorrentio = false);
+                                  }
+                                },
+                              ),
+                          ?torrentio,
+                        ],
+                      ),
+              ),
+            ),
+            if (progress != null) ...[
+              const SizedBox(width: 10),
+              _MetaPill(
+                text: remark.startsWith('更新')
+                    ? '更新至第${progress[1]}${progress[2]}'
+                    : remark,
+              ),
+            ],
+          ],
+        ),
+        if (_pendingKey != null) const LinearProgressIndicator(),
+      ],
+    );
+  }
+
   Widget _buildPlaybackRoutes(PlaySource? activeSource) {
-    final hasCinemeta = widget.sourceManager.torrentioEnabled;
-    final showCinemeta = _showCinemeta;
-    if (_routeVod.playSources.isEmpty && !hasCinemeta) {
-      return _isCinemeta
-          ? const SizedBox.shrink()
-          : _buildSubscriptionEpisodes(activeSource);
-    }
+    final showTorrentio = _showTorrentio;
+    final routes = _routeVod.playSources;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1147,13 +1234,16 @@ class _DetailPageState extends State<DetailPage> {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            if (!_isLoadingDetail && !_isCinemeta && _routeVod.playSources.length > 1 &&
-                _routeVod.playSources.any(directRoute))
+            if (!showTorrentio &&
+                !_isLoadingDetail &&
+                !_isCinemeta &&
+                routes.length > 1 &&
+                routes.any(directRoute))
               TextButton(
                 onPressed: _probe == null ? _measureRoutes : null,
                 child: Text(_probe == null ? '直连测速' : '测速中…'),
               ),
-            if (_isLoadingDetail && _routeVod.playSources.isNotEmpty) ...[
+            if (!showTorrentio && _isLoadingDetail && routes.isNotEmpty) ...[
               const SizedBox(width: 10),
               const SizedBox(
                 width: 14,
@@ -1167,58 +1257,43 @@ class _DetailPageState extends State<DetailPage> {
           ],
         ),
         const SizedBox(height: 10),
-        if (_isCinemeta && widget.sourceManager.sites.any((s) => s.enabled && s.searchable))
-          SubscriptionMatches(
-            manager: widget.sourceManager,
-            title: _vod,
-            query: widget.searchQuery,
-            selectedKey: showCinemeta ? null : _subscription?.vodKey,
-            onSelect: _chooseSubscription,
-          ),
-        if (_pendingKey != null) const LinearProgressIndicator(),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: [
-              for (var i = 0; i < _routeVod.playSources.length; i++) ...[
-                if (i > 0) const SizedBox(width: 10),
-                CupoFocusPill(
-                  key: ValueKey('detail_route_$i'),
-                  label: _buildRoutePillLabel(_routeVod.playSources[i]) +
-                      (_latencies.containsKey(i) ? ' · ${_latencies[i]!.inMilliseconds} ms' : ''),
-                  selected: !showCinemeta && i == _selectedRouteIndex,
-                  autoSelectOnFocus: true,
-                  onSelect: () => setState(() {
-                    _requestId++;
-                    _pendingKey = null;
-                    _selectedCinemeta = false;
-                    _selectedRouteIndex = i;
-                    _selectedChunkIndex = 0;
-                  }),
-                ),
+        if (showTorrentio)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 4),
+            child: _MetaPill(text: 'BT 播放'),
+          )
+        else if (routes.isNotEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                for (var i = 0; i < routes.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 10),
+                  CupoFocusPill(
+                    key: ValueKey('detail_route_$i'),
+                    label: _buildRoutePillLabel(routes[i]) +
+                        (_latencies.containsKey(i)
+                            ? ' · ${_latencies[i]!.inMilliseconds} ms'
+                            : ''),
+                    selected: i == _selectedRouteIndex,
+                    autoSelectOnFocus: true,
+                    onSelect: () => setState(() {
+                      _requestId++;
+                      _pendingKey = null;
+                      _selectedRouteIndex = i;
+                      _selectedChunkIndex = 0;
+                    }),
+                  ),
+                ],
               ],
-              if (hasCinemeta) ...[
-                if (_routeVod.playSources.isNotEmpty) const SizedBox(width: 10),
-                CupoFocusPill(
-                  key: const ValueKey('detail_route_cinemeta'),
-                  label: CinemetaService.siteName,
-                  selected: showCinemeta,
-                  autoSelectOnFocus: _routeVod.playSources.isNotEmpty,
-                  onSelect: () => setState(() {
-                    _requestId++;
-                    _pendingKey = null;
-                    _selectedCinemeta = true;
-                    _openedCinemeta = true;
-                  }),
-                ),
-              ],
-            ],
+            ),
           ),
-        ),
-        if (hasCinemeta && (_isCinemeta || _openedCinemeta))
+        if (widget.sourceManager.torrentioEnabled &&
+            (_isCinemeta || _openedTorrentio))
           Visibility(
-            visible: showCinemeta,
+            key: const ValueKey('detail_torrentio_sources'),
+            visible: showTorrentio,
             maintainState: true,
             child: _isLoadingDetail
                 ? const Padding(
@@ -1229,13 +1304,13 @@ class _DetailPageState extends State<DetailPage> {
                     vod: _vod,
                     manager: widget.sourceManager,
                     searchQuery: widget.searchQuery,
-                    active: showCinemeta,
+                    active: showTorrentio,
                     onTitleMatched: _isCinemeta
                         ? null
                         : (title) => setState(() => _matchedCinemetaTitle = title),
                   ),
           ),
-        if (!showCinemeta)
+        if (!showTorrentio && (!_isCinemeta || _subscription != null))
           _buildSubscriptionEpisodes(activeSource),
       ],
     );

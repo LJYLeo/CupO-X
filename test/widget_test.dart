@@ -238,15 +238,22 @@ void main() {
         .length;
     await tester.tap(seriesCard.first);
     await tester.pumpAndSettle();
-    final cinemetaRoute = find.byKey(const ValueKey('detail_route_cinemeta'));
-    expect(tester.widget<CupoFocusPill>(cinemetaRoute).selected, isTrue);
+    final torrentioSource =
+        find.byKey(const ValueKey('detail_source_torrentio'));
+    expect(tester.widget<CupoFocusPill>(torrentioSource).selected, isTrue);
+    expect(tester.widget<CupoFocusPill>(torrentioSource).label, 'Torrentio');
+    expect(find.text('资源来源'), findsOneWidget);
+    expect(find.text('播放线路'), findsOneWidget);
     expect(requests.where((path) => path.startsWith('/catalog/')),
         hasLength(catalogRequestsBeforeOpen));
     expect(find.text('S01E01'), findsOneWidget);
     expect(find.text('S01E02'), findsOneWidget);
+    expect(find.text('BT 播放'), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail_route_0')), findsNothing);
     expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
     final changeSource = find.text('换片源');
     await tester.ensureVisible(changeSource);
+    await tester.pumpAndSettle();
     await tester.tap(changeSource);
     await tester.pumpAndSettle();
     expect(find.textContaining('Pilot BT'), findsOneWidget);
@@ -259,7 +266,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('Cinemeta is a playback route and matches the subscription series',
+  testWidgets('Torrentio is a resource source and matches the subscription series',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(1280, 900);
@@ -344,72 +351,87 @@ void main() {
       dir.deleteSync(recursive: true);
     });
     await tester.runAsync(() => manager.init());
-    Future<void> showDetail({required bool numbered}) => tester.pumpWidget(MaterialApp(
-      theme: CupoTheme.build(),
-      home: DetailPage(
-        key: ValueKey(numbered),
-        sourceManager: manager,
-        searchQuery: 'Fixture',
-        initialItem: VodItem(
-          id: 'subscription-series',
-          siteKey: 'fixture',
-          siteName: 'Subscription',
-          title: numbered ? 'Fixture Series: Special' : 'Fixture Special',
-          year: numbered ? '2001' : '',
-          typeName: numbered ? '电影' : '',
-          playSources: [
-            PlaySource(
-              name: '夸克网盘',
-              episodes: [
-                PlayEpisode(
-                  name: numbered ? 'S01E01.mkv' : 'Quark variant one',
-                  url: 'https://example.invalid/quark1',
-                  panProvider: 'quark',
-                  panFid: 'quark1',
-                ),
-                PlayEpisode(
-                  name: numbered ? 'S01E02.mkv' : 'Quark variant two',
-                  url: 'https://example.invalid/quark2',
-                  panProvider: 'quark',
-                  panFid: 'quark2',
-                ),
-              ],
-            ),
-            const PlaySource(
-              name: '百度网盘',
-              episodes: [
-                PlayEpisode(
-                  name: 'Baidu variant',
-                  url: 'https://example.invalid/baidu1',
-                  panProvider: 'baidu',
-                  panFid: 'baidu1',
-                ),
-              ],
-            ),
-          ],
+    Future<VodItem> showDetail({required bool numbered}) async {
+      final item = VodItem(
+        id: 'subscription-series',
+        siteKey: 'fixture',
+        siteName: 'Subscription',
+        title: numbered ? 'Fixture Series: Special' : 'Fixture Special',
+        year: numbered ? '2001' : '',
+        typeName: numbered ? '电影' : '',
+        playSources: [
+          PlaySource(
+            name: '夸克网盘',
+            episodes: [
+              PlayEpisode(
+                name: numbered ? 'S01E01.mkv' : 'Quark variant one',
+                url: 'https://example.invalid/quark1',
+                panProvider: 'quark',
+                panFid: 'quark1',
+              ),
+              PlayEpisode(
+                name: numbered ? 'S01E02.mkv' : 'Quark variant two',
+                url: 'https://example.invalid/quark2',
+                panProvider: 'quark',
+                panFid: 'quark2',
+              ),
+            ],
+          ),
+          const PlaySource(
+            name: '百度网盘',
+            episodes: [
+              PlayEpisode(
+                name: 'Baidu variant',
+                url: 'https://example.invalid/baidu1',
+                panProvider: 'baidu',
+                panFid: 'baidu1',
+              ),
+            ],
+          ),
+        ],
+      );
+      await tester.pumpWidget(MaterialApp(
+        theme: CupoTheme.build(),
+        home: DetailPage(
+          key: ValueKey(numbered),
+          sourceManager: manager,
+          searchQuery: 'Fixture',
+          initialItem: item,
         ),
-      ),
-    ));
-    await showDetail(numbered: true);
+      ));
+      return item;
+    }
+    final item = await showDetail(numbered: true);
     await tester.pumpAndSettle();
-    final cinemetaRoute = find.byKey(const ValueKey('detail_route_cinemeta'));
-    await tester.ensureVisible(cinemetaRoute);
+    final torrentioSource =
+        find.byKey(const ValueKey('detail_source_torrentio'));
+    await tester.ensureVisible(torrentioSource);
+    expect(find.text('资源来源'), findsOneWidget);
     expect(find.text('播放线路'), findsOneWidget);
     expect(find.text('夸克网盘 (2 个视频) · 未绑·点此扫码'), findsOneWidget);
-    expect(find.widgetWithText(CupoFocusPill, 'Cinemeta'), findsOneWidget);
-    expect(find.text('Torrentio'), findsNothing);
+    expect(find.text('BT 播放'), findsNothing);
+    expect(find.widgetWithText(CupoFocusPill, 'Torrentio'), findsOneWidget);
     expect(requests, isEmpty);
     final quarkEpisode = find.byKey(const ValueKey('detail_episode_tile_0'));
     expect(quarkEpisode, findsOneWidget);
 
-    await tester.tap(cinemetaRoute);
+    await tester.tap(torrentioSource);
     await tester.pumpAndSettle();
     expect(find.text('立即播放'), findsNothing);
     expect(quarkEpisode, findsNothing);
     expect(find.text('Fixture Series · 2026 · 剧集'), findsOneWidget);
     expect(find.text('S01E01'), findsOneWidget);
     expect(find.text('S01E02'), findsOneWidget);
+    expect(find.text('BT 播放'), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail_route_0')), findsNothing);
+    expect(find.byKey(const ValueKey('detail_route_1')), findsNothing);
     expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
+
+    await tester.tap(find.byKey(ValueKey(item.vodKey)));
+    await tester.pumpAndSettle();
+    expect(find.text('BT 播放'), findsNothing);
+    expect(quarkEpisode, findsOneWidget);
+    expect(find.byKey(const ValueKey('detail_route_0')), findsOneWidget);
 
     final quarkRoute = find.byKey(const ValueKey('detail_route_0'));
     await tester.ensureVisible(quarkRoute);
@@ -422,15 +444,18 @@ void main() {
         of: find.byKey(const ValueKey('detail_episode_tile_1')),
         matching: find.text('S01E02')), findsOneWidget);
     expect(find.text('Fixture Series · 2026 · 剧集'), findsNothing);
-    await tester.tap(cinemetaRoute);
+    expect(find.text('BT 播放'), findsNothing);
+    await tester.tap(torrentioSource);
     await tester.pumpAndSettle();
+    expect(find.text('BT 播放'), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail_route_0')), findsNothing);
     expect(find.text('S01E02'), findsOneWidget);
     expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
 
-    await showDetail(numbered: false);
+    final movieItem = await showDetail(numbered: false);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(cinemetaRoute);
-    await tester.tap(cinemetaRoute);
+    await tester.ensureVisible(torrentioSource);
+    await tester.tap(torrentioSource);
     await tester.pumpAndSettle();
     final movie = find.widgetWithText(ListTile, 'Fixture Special');
     final match = find.widgetWithText(ListTile, 'Fixture Series');
@@ -449,6 +474,10 @@ void main() {
     expect(match, findsOneWidget);
     expect(find.text('Old Fixture Series'), findsOneWidget);
     expect(requests.where((path) => path.startsWith('/stream/')), isEmpty);
+    await tester.tap(find.byKey(ValueKey(movieItem.vodKey)));
+    await tester.pumpAndSettle();
+    expect(find.text('BT 播放'), findsNothing);
+    expect(find.byKey(const ValueKey('detail_route_0')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -1963,8 +1992,11 @@ void main() {
     expect(find.byKey(const ValueKey('detail_read_directories')), findsOneWidget);
     expect(find.byKey(const ValueKey('detail_episode_tile_0')), findsNothing);
 
-    // Clear Baidu cookie & tap unbound Quark route -> verifies binding banner & pure unit helper.
-    await tester.tap(find.byKey(const ValueKey('detail_route_2')));
+    // Selecting the unbound Quark route shows the binding banner.
+    final quarkRoute = find.byKey(const ValueKey('detail_route_2'));
+    await tester.ensureVisible(quarkRoute);
+    await tester.pumpAndSettle();
+    await tester.tap(quarkRoute);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.text('去扫码绑定'), findsOneWidget);

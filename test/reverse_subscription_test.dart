@@ -112,11 +112,13 @@ void main() {
       await t.pumpAndSettle();
       expect(find.textContaining('line2'), findsOneWidget);
       expect(find.textContaining('line1'), findsNothing);
-      final route = key('detail_route_cinemeta');
-      await t.ensureVisible(route);
+      final torrentioSource = key('detail_source_torrentio');
+      await t.ensureVisible(torrentioSource);
       await t.pump();
-      await t.tap(route);
+      await t.tap(torrentioSource);
       await t.pumpAndSettle();
+      expect(find.text('BT 播放'), findsOneWidget);
+      expect(find.byKey(const ValueKey('detail_route_0')), findsNothing);
       expect(find.text('播放正片'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
     },

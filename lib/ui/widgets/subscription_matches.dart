@@ -7,6 +7,7 @@ import '../../core/models/vod_item.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/sources/subscription_match.dart';
 import '../../core/utils/title_cleaner.dart';
+import 'tv_focusable.dart';
 
 class SubscriptionMatches extends StatefulWidget {
   const SubscriptionMatches({
@@ -16,11 +17,13 @@ class SubscriptionMatches extends StatefulWidget {
     required this.onSelect,
     this.query,
     this.selectedKey,
+    this.leading,
   });
   final SourceManager manager;
   final VodItem title;
   final String? query;
   final String? selectedKey;
+  final Widget? leading;
   final ValueChanged<VodItem> onSelect;
   @override
   State<SubscriptionMatches> createState() => _SubscriptionMatchesState();
@@ -79,43 +82,37 @@ class _SubscriptionMatchesState extends State<SubscriptionMatches> {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
+    return Wrap(
+      spacing: 10,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (widget.leading != null) widget.leading!,
+        if (_loading || _matches.isEmpty)
           Text(
             _loading
                 ? '正在匹配订阅…'
-                : _matches.isEmpty
-                ? '订阅未匹配到同名影片'
-                : '订阅片源',
+                : '订阅未匹配到同名影片',
           ),
-          for (final level in SubscriptionMatch.values)
-            for (final (item, match) in _matches.values)
-              if (match == level)
-                OutlinedButton(
-                  key: ValueKey('subscription_${item.vodKey}'),
-                  onPressed: () => widget.onSelect(item),
-                  child: Text(
-                    [
-                      if (widget.selectedKey == item.vodKey) '当前',
-                      if (match == SubscriptionMatch.candidate) '待核对',
-                      item.siteName,
-                      if (item.year.isNotEmpty) item.year,
-                      item.title,
-                    ].join(' · '),
-                  ),
-                ),
-          if (!_loading && _failed)
-            TextButton(
-              onPressed: () => setState(_start),
-              child: const Text('部分站源失败，重试'),
-            ),
-        ],
-      ),
+        for (final level in SubscriptionMatch.values)
+          for (final (item, match) in _matches.values)
+            if (match == level)
+              CupoFocusPill(
+                key: ValueKey('subscription_${item.vodKey}'),
+                onSelect: () => widget.onSelect(item),
+                selected: widget.selectedKey == item.vodKey,
+                label: [
+                  if (match == SubscriptionMatch.candidate) '待核对',
+                  item.siteName,
+                  if (item.year.isNotEmpty) item.year,
+                  item.title,
+                ].join(' · '),
+              ),
+        if (!_loading && _failed)
+          TextButton(
+            onPressed: () => setState(_start),
+            child: const Text('部分站源失败，重试'),
+          ),
+      ],
     );
   }
 }
