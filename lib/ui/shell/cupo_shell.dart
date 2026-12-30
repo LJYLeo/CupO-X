@@ -662,17 +662,24 @@ class _CupoShellState extends State<CupoShell> with WidgetsBindingObserver {
     final originTab = _selectedIndex;
     final searchQuery =
         originTab == 2 ? _searchPageKey.currentState?.activeKeyword : null;
-    final backups = originTab == 2 ? _searchPageKey.currentState?.backupsFor(item) : null;
+    final choices = [item, if (originTab == 2)
+      ...?_searchPageKey.currentState?.backupsFor(item)];
+    var selected = item;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => DetailPage(
-          backups: backups ?? const [],
-          sourceManager: widget.sourceManager,
-          initialItem: item,
-          searchQuery: searchQuery,
-          onSearchSameTitle: (q) => _searchTitle(q, returnTab: originTab),
-          onOpenCloudSettings: () =>
-              _selectTab(5, closeRail: true, focusContent: true),
+        builder: (_) => StatefulBuilder(
+          builder: (_, update) => DetailPage(
+            key: ValueKey(selected.vodKey),
+            choices: choices,
+            onChoose: (hit) => update(() => selected = hit),
+            backups: [for (final hit in choices) if (hit.vodKey != selected.vodKey) hit],
+            sourceManager: widget.sourceManager,
+            initialItem: selected,
+            searchQuery: searchQuery,
+            onSearchSameTitle: (q) => _searchTitle(q, returnTab: originTab),
+            onOpenCloudSettings: () =>
+                _selectTab(5, closeRail: true, focusContent: true),
+          ),
         ),
       ),
     );

@@ -1,8 +1,8 @@
 import '../models/vod_item.dart';
 import '../utils/media_type.dart';
+import '../utils/title_cleaner.dart';
 
 final _year = RegExp(r'^(19|20)\d\d$');
-final _spaces = RegExp(r'\s+');
 
 final _mediaPath = RegExp(r'\.(m3u8|mp4|mkv|ts|webm)$', caseSensitive: false);
 
@@ -17,9 +17,11 @@ bool directRoute(PlaySource route) =>
           _mediaPath.hasMatch(uri.path);
     });
 
-/// Keep editions, season markers and punctuation. Unknown metadata stays separate.
+/// Keep season and part markers. Unknown years and kinds stay separate.
 String? directIdentity(VodItem item) {
-  final title = item.title.trim().toLowerCase().replaceAll(_spaces, ' ');
+  final title = TitleCleaner.cleanTitle(item.title)
+      .toLowerCase()
+      .replaceAll(RegExp(r'[·・\s]'), '');
   if (title.isEmpty || !_year.hasMatch(item.year.trim())) return null;
   final series = isSeriesVod(item);
   if (series == null) return null;
@@ -34,15 +36,16 @@ class DirectGroups {
     _byVod.clear();
   }
 
-  bool showCard(VodItem item) {
+  bool showCard(VodItem item, {bool allowDeferred = false}) {
     final id = directIdentity(item);
     if (id == null ||
-        item.playSources.isEmpty ||
-        !item.playSources.every(directRoute)) {
+        (!allowDeferred &&
+            (item.playSources.isEmpty ||
+                !item.playSources.every(directRoute)))) {
       return true;
     }
     final group = _groups.putIfAbsent(id, () => []);
-    if (group.any((v) => v.siteKey == item.siteKey)) return true;
+    if (group.any((v) => v.vodKey == item.vodKey)) return false;
     group.add(item);
     _byVod[item.vodKey] = group;
     return group.length == 1;
@@ -50,7 +53,7 @@ class DirectGroups {
 
   List<VodItem> alternatives(VodItem item) => [
     for (final v in _byVod[item.vodKey] ?? const <VodItem>[])
-      if (v.siteKey != item.siteKey) v,
+      if (v.vodKey != item.vodKey) v,
   ];
 }
 

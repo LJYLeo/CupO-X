@@ -8,6 +8,7 @@ import '../models/site_config.dart';
 import '../models/vod_item.dart';
 import '../utils/doh_resolver.dart';
 import '../utils/http_client.dart';
+import '../utils/media_type.dart';
 import '../utils/poster_url_sanitizer.dart';
 import '../utils/title_cleaner.dart';
 
@@ -607,7 +608,34 @@ class PanSiteEngine {
         results.add(item);
       }
     }
+    // Some sites put premium editions under a quality category. Inherit
+    // kind only from a sibling with the same name, year and named director.
+    for (var i = 0; i < results.length; i++) {
+      final item = results[i];
+      if (isSeriesVod(item) != null || item.year.isEmpty ||
+          item.director.isEmpty || item.director == '未知') {
+        continue;
+      }
+      final key = TitleCleaner.parse(item.title, item.year).cacheKey;
+      final kinds = results.where((other) => other.director == item.director &&
+          TitleCleaner.parse(other.title, other.year).cacheKey == key)
+          .map((other) => isSeriesVod(other)).whereType<bool>().toSet();
+      if (kinds.length == 1) {
+        results[i] = item.copyWith(typeName: kinds.single ? '剧集' : '电影');
+      }
+    }
     return results;
+  }
+
+  // DOM text concatenates adjacent nodes (e.g. "剧集2026美国").
+  // Read the year node before falling back to unstructured text.
+  static String _releaseYear(Element? info) {
+    if (info == null) return '';
+    for (final node in info.querySelectorAll('a, .module-info-item-content')) {
+      final year = TitleCleaner.extractYear(node.text.trim());
+      if (year.isNotEmpty) return year;
+    }
+    return TitleCleaner.extractYear(info.text.trim());
   }
 
   VodItem parseDetailHtml(
@@ -646,7 +674,7 @@ class PanSiteEngine {
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
 
-    var year = '';
+    var year = _releaseYear(doc.querySelector('.video-info-aux'));
     var area = '';
     var director = '';
     var actor = '';
@@ -673,7 +701,8 @@ class PanSiteEngine {
         if (extracted != null) score = extracted.toStringAsFixed(1);
       }
       if (year.isEmpty) {
-        final y = TitleCleaner.extractYear(text);
+        final y = RegExp('年代|上映|年份|首播').hasMatch(text)
+            ? _releaseYear(row) : TitleCleaner.extractYear(text);
         if (y.isNotEmpty) year = y;
       }
       if (area.isEmpty && text.contains('地区')) {
@@ -706,6 +735,7 @@ class PanSiteEngine {
       title: title.isNotEmpty ? title : fallbackId,
       posterUrl: posterUrl,
       remarks: remarks,
+      typeName: doc.querySelector('.video-info-aux .video-tag-icon')?.text.trim() ?? '',
       year: year,
       area: area,
       score: score,
@@ -832,12 +862,21 @@ class PanSiteEngine {
       card.querySelector('.module-card-item-class')?.text,
     ]);
 
+    final aux = card.querySelector('.video-info-aux');
+    final kind = _firstNonEmpty([
+      card.querySelector('.module-card-item-class')?.text,
+      aux?.querySelector('.video-tag-icon')?.text,
+    ]);
+    final director = card.querySelectorAll('.video-info-items')
+        .where((row) => row.text.trim().startsWith('导演'))
+        .firstOrNull?.querySelector('.video-info-actor a')?.text.trim() ?? '';
     final yearText = _firstNonEmpty([
       card.querySelector('.module-card-item-info')?.text,
       card.querySelector('.module-item-caption')?.text,
       card.querySelector('.video-info-aux')?.text,
     ]);
-    final year = TitleCleaner.extractYear(yearText);
+    final parsedYear = _releaseYear(aux ?? card.querySelector('.module-card-item-info'));
+    final year = parsedYear.isEmpty ? TitleCleaner.extractYear(yearText) : parsedYear;
 
     final embeddedSources = _extractPanPlaySources(card, card.outerHtml);
     return VodItem(
@@ -848,6 +887,9 @@ class PanSiteEngine {
       posterUrl: posterUrl,
       remarks: TitleCleaner.cleanRemarks(rawRemarks),
       year: year,
+      director: director,
+      typeName: kind.contains('剧集') || kind.contains('电影') ? kind :
+          rawRemarks == '正片' ? '电影' : kind,
       playSources: embeddedSources,
     );
   }

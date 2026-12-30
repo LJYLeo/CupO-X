@@ -105,7 +105,7 @@ class SearchPageState extends State<SearchPage> {
       ? _directGroups.alternatives(item) : const [];
   String _badge(VodItem item) {
     final count = backupsFor(item).length;
-    return count == 0 ? item.siteName : '${count + 1} 个站源';
+    return count == 0 ? item.siteName : '${count + 1} 个片源';
   }
 
   String get activeKeyword => _activeKeyword;
@@ -452,10 +452,10 @@ class SearchPageState extends State<SearchPage> {
                 : 2;
         _groups[group].add(chunk);
         _bySite[chunk.siteKey] = chunk;
-        final cms = !chunk.isPanSite && widget.sourceManager.sites.any((s) =>
-            s.key == chunk.siteKey && (s.type == SiteType.cmsJson || s.type == SiteType.cmsXml));
+        final supported = widget.sourceManager.sites.any((s) =>
+            s.key == chunk.siteKey && (s.type == SiteType.cmsJson || s.type == SiteType.cmsXml || s.type == SiteType.panHtml));
         for (var i = 0; i < chunk.items.length; i++) {
-          if (cms && !_directGroups.showCard(chunk.items[i])) continue;
+          if (supported && !_directGroups.showCard(chunk.items[i], allowDeferred: true)) continue;
           _cards[group].add((chunk, i));
         }
         _publish(immediate: first);
@@ -543,6 +543,7 @@ class SearchPageState extends State<SearchPage> {
             .fetchMeta(job.title, rawYear: job.year)
             .then((meta) {
           if (!mounted || seq != _searchSeq) return;
+          if (job.year.isNotEmpty && meta?.year != job.year) return;
           final rawPoster = meta?.posterUrl.trim() ?? '';
           if (_posters.supply(job.key, rawPoster)) _publish();
         }).catchError((_) {
@@ -618,12 +619,14 @@ class SearchPageState extends State<SearchPage> {
     ),
   );
 
-  String _resultRemark(VodItem item) => item.siteKey != CinemetaService.siteKey
-      ? item.remarks
-      : [
-          if (item.year.isNotEmpty) item.year,
-          isSeriesVod(item) == true ? '剧集' : '电影',
-        ].join(' · ');
+  String _resultRemark(VodItem item) {
+    final series = isSeriesVod(item);
+    return [
+      if (item.year.isNotEmpty) item.year,
+      if (series != null) series ? '剧集' : '电影',
+      if (item.remarks.isNotEmpty) item.remarks,
+    ].join(' · ');
+  }
 
   Future<void> _showLanPushDialog() async {
     await showLanPushQrDialog(

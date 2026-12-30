@@ -658,7 +658,7 @@ class MediaMetaService {
           if (diff == 1) {
             score += 10;
           } else if (diff >= 3) {
-            score -= 20;
+            return -100;
           }
         }
       }

@@ -31,6 +31,8 @@ class DetailPage extends StatefulWidget {
     required this.sourceManager,
     required this.initialItem,
     this.backups = const [],
+    this.choices = const [],
+    this.onChoose,
     this.searchQuery,
     this.onSearchSameTitle,
     this.onOpenCloudSettings,
@@ -39,6 +41,8 @@ class DetailPage extends StatefulWidget {
   final SourceManager sourceManager;
   final VodItem initialItem;
   final List<VodItem> backups;
+  final List<VodItem> choices;
+  final ValueChanged<VodItem>? onChoose;
   final String? searchQuery;
   final ValueChanged<String>? onSearchSameTitle;
   final VoidCallback? onOpenCloudSettings;
@@ -453,7 +457,7 @@ class _DetailPageState extends State<DetailPage> {
     );
 
     metaFuture.then((meta) {
-      if (mounted && meta != null) {
+      if (mounted && meta != null && (_vod.year.isEmpty || meta.year == _vod.year)) {
         setState(() => _meta = meta);
       }
     }).catchError((_) {});
@@ -464,6 +468,7 @@ class _DetailPageState extends State<DetailPage> {
       if (!mounted) return;
       setState(() {
         _vod = detailed;
+        if (_vod.year.isNotEmpty && _meta?.year != _vod.year) _meta = null;
         _isLoadingDetail = false;
         _detailError = '';
         _selectedRouteIndex = 0;
@@ -751,6 +756,22 @@ class _DetailPageState extends State<DetailPage> {
                         children: [
                           const SizedBox(height: 8),
                           _buildActionBar(),
+                          if (widget.choices.length > 1) ...[
+                            const SizedBox(height: 14),
+                            Wrap(spacing: 8, runSpacing: 8, children: [
+                              for (final hit in widget.choices)
+                                CupoFocusPill(
+                                  key: ValueKey(hit.vodKey),
+                                  label: _choiceLabel(hit),
+                                  selected: hit.vodKey == widget.initialItem.vodKey,
+                                  onSelect: () {
+                                    if (hit.vodKey != widget.initialItem.vodKey) {
+                                      widget.onChoose?.call(hit);
+                                    }
+                                  },
+                                ),
+                            ]),
+                          ],
                           if (cleanDirector.isNotEmpty ||
                               cleanActor.isNotEmpty) ...[
                             const SizedBox(height: 18),
@@ -901,6 +922,14 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
     );
+  }
+
+  String _choiceLabel(VodItem hit) {
+    final siblings = widget.choices.where((v) => v.siteKey == hit.siteKey).toList();
+    if (siblings.length == 1) return hit.siteName;
+    final edition = hit.title.contains('臻彩') ? '臻彩' : hit.remarks;
+    final index = siblings.indexWhere((v) => v.vodKey == hit.vodKey) + 1;
+    return '${hit.siteName} · ${edition.isEmpty ? "版本 $index" : edition}';
   }
 
   Widget _buildActionBar() {

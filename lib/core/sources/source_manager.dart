@@ -19,6 +19,7 @@ import '../utils/crash_blackbox.dart';
 import '../utils/http_client.dart';
 import '../utils/poster_url_sanitizer.dart';
 import '../utils/title_cleaner.dart';
+import '../utils/media_type.dart';
 import 'catpaw_bundle_host.dart';
 import 'catvod_js_engine.dart';
 import 'cinemeta_service.dart';
@@ -1033,8 +1034,9 @@ class SourceManager extends ChangeNotifier {
               fetched.posterUrl.isNotEmpty ? fetched.posterUrl : item.posterUrl,
           remarks: fetched.remarks.isNotEmpty ? fetched.remarks : item.remarks,
           year: fetched.year.isNotEmpty ? fetched.year : item.year,
-          typeName:
-              fetched.typeName.isNotEmpty ? fetched.typeName : item.typeName,
+          typeName: isSeriesVod(fetched) == null && isSeriesVod(item) != null
+              ? (isSeriesVod(item)! ? '剧集' : '电影')
+              : fetched.typeName.isNotEmpty ? fetched.typeName : item.typeName,
         );
       }
     }
@@ -1411,6 +1413,15 @@ class SourceManager extends ChangeNotifier {
     return TitleCleaner.normalizeKey(cleaned.isNotEmpty ? cleaned : rawTitle);
   }
 
+  static String posterIdentity(VodItem item) {
+    final title = posterLookupKey(item.title);
+    if (title.isEmpty) return '';
+    final year = TitleCleaner.parse(item.title, item.year).year;
+    final series = isSeriesVod(item);
+    if (year.isEmpty && series == null) return title;
+    return '$title|$year|$series';
+  }
+
   static int _posterQualityScore(String url) {
     final lower = url.toLowerCase();
     if (lower.contains('doubanio.com') || lower.contains('tmdb.org')) {
@@ -1458,7 +1469,7 @@ class SourceManager extends ChangeNotifier {
     }
     for (final item in items) {
       if (_isUsablePosterUrl(item.posterUrl, blockedUrls)) {
-        registerCandidate(posterLookupKey(item.title), item.posterUrl);
+        registerCandidate(posterIdentity(item), item.posterUrl);
       }
     }
 
@@ -1470,7 +1481,7 @@ class SourceManager extends ChangeNotifier {
         out.add(item);
         continue;
       }
-      final key = posterLookupKey(item.title);
+      final key = posterIdentity(item);
       final borrowed = bestByKey[key] ?? '';
       if (borrowed != item.posterUrl) {
         changed = true;
@@ -1511,7 +1522,7 @@ class SourceManager extends ChangeNotifier {
     for (final chunk in chunks) {
       for (final item in chunk.items) {
         if (_isUsablePosterUrl(item.posterUrl, blockedUrls)) {
-          registerCandidate(posterLookupKey(item.title), item.posterUrl);
+          registerCandidate(posterIdentity(item), item.posterUrl);
         }
       }
     }
@@ -1527,7 +1538,7 @@ class SourceManager extends ChangeNotifier {
           updatedItems.add(item);
           continue;
         }
-        final key = posterLookupKey(item.title);
+        final key = posterIdentity(item);
         final borrowed = bestByKey[key] ?? '';
         if (borrowed != item.posterUrl) {
           chunkChanged = true;
@@ -1813,7 +1824,6 @@ class SourceManager extends ChangeNotifier {
 typedef _PosterSlot = ({List<VodItem> items, int index, String key});
 
 class SearchPosterIndex {
-  final _keys = <String, String>{};
   final _best = <String, String>{};
   final _choices = <String, Set<String>>{};
   final _pending = <String, List<_PosterSlot>>{};
@@ -1839,8 +1849,7 @@ class SearchPosterIndex {
     final touched = <String>{};
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
-      final key = _keys.putIfAbsent(
-          item.title, () => SourceManager.posterLookupKey(item.title));
+      final key = SourceManager.posterIdentity(item);
       final url = PosterUrlSanitizer.sanitize(item.posterUrl);
       final slot = (items: items, index: i, key: key);
       if (url.isNotEmpty && !_blocked.contains(url)) {
