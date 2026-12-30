@@ -395,7 +395,7 @@ void main() {
     final cinemetaRoute = find.byKey(const ValueKey('detail_route_cinemeta'));
     await tester.ensureVisible(cinemetaRoute);
     expect(find.text('播放线路'), findsOneWidget);
-    expect(find.text('夸克网盘 (2) · 未绑·点此扫码'), findsOneWidget);
+    expect(find.text('夸克网盘 (2 个视频) · 未绑·点此扫码'), findsOneWidget);
     expect(find.widgetWithText(CupoFocusPill, 'Cinemeta'), findsOneWidget);
     expect(find.text('Torrentio'), findsNothing);
     expect(requests, isEmpty);
@@ -415,8 +415,13 @@ void main() {
     await tester.ensureVisible(quarkRoute);
     await tester.tap(quarkRoute);
     await tester.pumpAndSettle();
-    expect(find.text('S01E02'), findsNothing);
     expect(quarkEpisode, findsOneWidget);
+    expect(find.descendant(of: quarkEpisode, matching: find.text('S01E01')),
+        findsOneWidget);
+    expect(find.descendant(
+        of: find.byKey(const ValueKey('detail_episode_tile_1')),
+        matching: find.text('S01E02')), findsOneWidget);
+    expect(find.text('Fixture Series · 2026 · 剧集'), findsNothing);
     await tester.tap(cinemetaRoute);
     await tester.pumpAndSettle();
     expect(find.text('S01E02'), findsOneWidget);
@@ -1945,27 +1950,25 @@ void main() {
 
     // DetailPage sorts bound Baidu route FIRST (detail_route_0), Direct SECOND, Unbound Quark THIRD.
     expect(
-      find.text('百度网盘 (2) · 已绑定 · 自动: SVIP原画/普通1080P'),
+      find.text('百度网盘 (2 个目录) · 已绑定 · 自动: SVIP原画/普通1080P'),
       findsOneWidget,
     );
     expect(find.text('非凡m3u8 (1) · 直连'), findsOneWidget);
-    expect(find.text('夸克网盘 (1) · 未绑·点此扫码'), findsOneWidget);
+    expect(find.text('夸克网盘 (1 个目录) · 未绑·点此扫码'), findsOneWidget);
     expect(
       tester.widget<CupoFocusPill>(find.byKey(const ValueKey('detail_route_0'))).label,
       contains('百度网盘'),
     );
 
-    // Purified Baidu episode chips carry [百度] badge & stripped clutter.
-    expect(find.text('[百度] 4K HDR10+'), findsNothing); // 4K HDR (not 10+)
-    expect(find.text('[百度] 4K HDR'), findsOneWidget);
-    expect(find.text('[百度] 资源2'), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail_read_directories')), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail_episode_tile_0')), findsNothing);
 
     // Clear Baidu cookie & tap unbound Quark route -> verifies binding banner & pure unit helper.
     await tester.tap(find.byKey(const ValueKey('detail_route_2')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.text('去扫码绑定'), findsOneWidget);
-    expect(find.text('[夸克] S02E01 · 4K 杜比视界'), findsOneWidget);
+    expect(find.textContaining('S02E01'), findsNothing);
 
     // Direct helper sanity check for UC & bare share.
     expect(

@@ -9,6 +9,7 @@ import '../../core/player/torrentio.dart';
 import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/sources/subscription_match.dart';
+import '../../core/utils/episode_hint.dart';
 import '../../core/utils/media_type.dart';
 import '../../core/utils/episode_selection.dart';
 import '../../core/utils/title_cleaner.dart';
@@ -593,8 +594,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
   }
 
   String _episodeCode(CinemetaEpisode episode) =>
-      'S${episode.season.toString().padLeft(2, '0')}'
-      'E${episode.episode.toString().padLeft(2, '0')}';
+      formatSeasonEpisode(episode.season, episode.episode);
 
   Future<int?> _chooseSource(
     BuildContext context,

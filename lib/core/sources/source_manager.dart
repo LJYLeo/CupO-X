@@ -1008,7 +1008,7 @@ class SourceManager extends ChangeNotifier {
   }
 
   /// Fetches complete detail info for [item]. When [expandPanShares] is true,
-  /// any unexpanded Quark / UC share link episode is automatically expanded
+  /// any unexpanded cloud-drive share link is automatically expanded
   /// into its full sorted episode list.
   Future<VodItem> loadDetail(
     VodItem item, {
@@ -1045,26 +1045,31 @@ class SourceManager extends ChangeNotifier {
       return detailed;
     }
 
-    final expandedSources = <PlaySource>[];
-    for (final source in detailed.playSources) {
-      final expandedEpisodes = <PlayEpisode>[];
-      for (final ep in source.episodes) {
-        if (ep.isPanLink && !ep.isExpandedPanFile) {
-          try {
-            final children = await _panResolver.expandShareEpisodes(ep);
-            expandedEpisodes.addAll(children);
-          } catch (_) {
-            // Keep unexpanded share link so user still sees it and gets a clear message on play.
-            expandedEpisodes.add(ep);
+    return detailed.copyWith(playSources: [
+      for (final source in detailed.playSources) await expandPanRoute(source),
+    ]);
+  }
+
+  /// Reads unresolved directories and retains failed links for a later retry.
+  Future<PlaySource> expandPanRoute(PlaySource source) async {
+    final episodes = <PlayEpisode>[];
+    var expanded = false;
+    for (final ep in source.episodes) {
+      if (ep.isPanLink && !ep.isExpandedPanFile) {
+        try {
+          final files = await _panResolver.expandShareEpisodes(ep);
+          if (files.isNotEmpty && files.every((file) => file.isExpandedPanFile)) {
+            episodes.addAll(files);
+            expanded = true;
+            continue;
           }
-        } else {
-          expandedEpisodes.add(ep);
+        } catch (_) {
+          // A failed directory must not hide videos from the other directories.
         }
       }
-      expandedSources.add(source.copyWith(episodes: expandedEpisodes));
+      episodes.add(ep);
     }
-
-    return detailed.copyWith(playSources: expandedSources);
+    return expanded ? source.copyWith(episodes: episodes) : source;
   }
 
   static const List<String> _cloudDriveDirectHostSuffixes = [

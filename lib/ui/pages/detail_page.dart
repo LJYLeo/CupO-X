@@ -12,6 +12,7 @@ import '../../core/models/vod_item.dart';
 import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/sources/subscription_match.dart';
+import '../../core/utils/episode_hint.dart';
 import '../../core/utils/title_cleaner.dart';
 import '../theme/cupo_theme.dart';
 import '../widgets/cinema_backdrop.dart';
@@ -77,18 +78,26 @@ class DetailPage extends StatefulWidget {
     return null;
   }
 
-  /// Formats an episode/resource chip with an unmistakable `[夸克]` / `[UC]` /
-  /// `[百度]` source badge plus purified quality/episode spec so cluttered raw
-  /// release names or bare `#1` labels never confuse the user.
+  /// Formats a numbered cloud video like Cinemeta and condenses other labels.
   static String formatEpisodeChipLabel(
     PlayEpisode ep, {
     PlaySource? source,
     int index = 0,
     int maxLen = 34,
   }) {
+    final code = _panEpisodeCode(ep, 1);
+    if (code != null) return code;
     final provider = detectPanProviderForEpisode(ep) ??
         (source != null ? detectPanProviderForSource(source) : null);
     return _resolvedLabel(ep, provider, index, maxLen);
+  }
+
+  static String? _panEpisodeCode(PlayEpisode ep, int defaultSeason) {
+    if (!ep.isExpandedPanFile) return null;
+    final hint = episodeHint(EpisodePickerHelper.fullTitle(ep));
+    final episode = hint.episode;
+    if (episode == null) return null;
+    return formatSeasonEpisode(hint.season ?? defaultSeason, episode);
   }
 
   static String _resolvedLabel(
@@ -103,7 +112,13 @@ class DetailPage extends StatefulWidget {
       PanProvider.baidu => '[百度]',
     };
     final bodyMaxLen = (maxLen - prefix.length - 1).clamp(10, maxLen);
-    final rawCandidate = _chooseCleanCandidate(ep, provider);
+    final rawCandidate = ep.isExpandedPanFile
+        ? EpisodePickerHelper.fullTitle(ep)
+        : _chooseCleanCandidate(ep, provider);
+    if (ep.isExpandedPanFile &&
+        RegExp(r'^\d+(?:\.\w+)?$').hasMatch(rawCandidate)) {
+      return '$prefix 文件 $rawCandidate';
+    }
     final purified = _purifyPanResourceSpec(
       rawCandidate,
       index: index,
@@ -277,39 +292,82 @@ class DetailPage extends StatefulWidget {
   State<DetailPage> createState() => _DetailPageState();
 }
 
-/// One immutable route object owns one set of labels, in original order.
+/// Caches display labels by route and season, with links outside the video list.
 class EpisodeRouteLabels {
-  EpisodeRouteLabels._(PlaySource source) {
+  EpisodeRouteLabels._(PlaySource source, int defaultSeason) {
     providers = source.episodes
         .map(DetailPage.detectPanProviderForEpisode)
         .toList(growable: false);
     requiredProviders = providers.nonNulls.toSet();
     provider =
         requiredProviders.firstOrNull ?? DetailPage._nameProvider(source.name);
-    labels = List.generate(
-        providers.length,
-        (i) => DetailPage._resolvedLabel(
-            source.episodes[i], providers[i] ?? provider, i, 160),
-        growable: false);
-    hasLongNames = EpisodePickerHelper.hasLongTitles(labels);
+    videoIndices = [
+      for (final (index, ep) in source.episodes.indexed)
+        if (!ep.isPanLink || ep.isExpandedPanFile) index,
+    ];
+    final codes = source.episodes
+        .map((ep) => DetailPage._panEpisodeCode(ep, defaultSeason))
+        .toList(growable: false);
+    if (videoIndices.every((i) => codes[i] != null)) {
+      videoIndices.sort((a, b) {
+        final order = TitleCleaner.naturalEpisodeCompare(codes[a]!, codes[b]!);
+        return order == 0 ? a.compareTo(b) : order;
+      });
+    }
+    final counts = <String, int>{};
+    for (final code in codes.nonNulls) {
+      counts.update(code, (count) => count + 1, ifAbsent: () => 1);
+    }
+    labels = List.generate(source.episodes.length, (i) {
+      final ep = source.episodes[i];
+      final code = codes[i];
+      if (code == null) {
+        return DetailPage._resolvedLabel(ep, providers[i] ?? provider, i, 160);
+      }
+      if (counts[code] == 1) return code;
+      return DetailPage._formatEpisodeLabel(
+        '$code · ${EpisodePickerHelper.fullTitle(ep)}',
+        maxLen: 160,
+      );
+    }, growable: false);
+    hasLongNames = EpisodePickerHelper.hasLongTitles(
+      [for (final index in videoIndices) labels[index]],
+    );
   }
 
-  static final _cache = Expando<EpisodeRouteLabels>();
-  factory EpisodeRouteLabels(PlaySource source) =>
-      _cache[source] ??= EpisodeRouteLabels._(source);
+  static final _cache = Expando<Map<int, EpisodeRouteLabels>>();
+  factory EpisodeRouteLabels(PlaySource source, {int defaultSeason = 1}) =>
+      (_cache[source] ??= {}).putIfAbsent(
+        defaultSeason,
+        () => EpisodeRouteLabels._(source, defaultSeason),
+      );
 
   late final List<PanProvider?> providers;
   late final Set<PanProvider> requiredProviders;
   late final PanProvider? provider;
   late final List<String> labels;
+  late final List<int> videoIndices;
   late final bool hasLongNames;
 
-  int originalIndex(int displayIndex, bool reversed) =>
-      reversed ? labels.length - 1 - displayIndex : displayIndex;
+  int get directoryCount => labels.length - videoIndices.length;
+
+  String get countLabel {
+    return [
+      if (videoIndices.isNotEmpty || directoryCount == 0)
+        '${videoIndices.length} 个视频',
+      if (directoryCount > 0) '$directoryCount 个目录',
+    ].join(' · ');
+  }
+
+  int originalIndex(int displayIndex, bool reversed) => videoIndices[
+      reversed ? videoIndices.length - 1 - displayIndex : displayIndex];
 }
 
 class _DetailPageState extends State<DetailPage> {
   static const int _pageChunkSize = 20;
+  static final _episodeProgress = RegExp(
+    r'^(?:更新(?:至|到)?\s*第?|全\s*)\s*\d+\s*[集话期]$',
+  );
 
   late VodItem _vod;
   RouteProbe? _probe;
@@ -375,6 +433,7 @@ class _DetailPageState extends State<DetailPage> {
   bool _openedCinemeta = false;
   VodItem? _subscription;
   VodItem get _routeVod => _subscription ?? _vod;
+  int get _defaultSeason => episodeHint(_routeVod.title).season ?? 1;
   int _requestId = 0;
   String? _pendingKey;
   bool get _isCinemeta => _vod.siteKey == CinemetaService.siteKey;
@@ -507,6 +566,47 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  PlaySource? _readingDirectories;
+
+  Future<void> _readDirectories(VodItem vod, int routeIndex) async {
+    if (_readingDirectories != null || _isLoadingDetail) return;
+    final source = vod.playSources[routeIndex];
+    setState(() => _readingDirectories = source);
+    try {
+      final expanded = await widget.sourceManager.expandPanRoute(source);
+      if (!mounted || _routeVod != vod) return;
+      if (identical(expanded, source)) {
+        if (!_showCinemeta && _selectedRouteIndex == routeIndex &&
+            ModalRoute.of(context)?.isCurrent != false) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('未能读取网盘视频，请重试或切换线路')),
+          );
+        }
+        return;
+      }
+      final routes = [...vod.playSources];
+      routes[routeIndex] = expanded;
+      final updated = vod.copyWith(playSources: routes);
+      setState(() {
+        if (_subscription != null) {
+          _subscription = updated;
+        } else {
+          _vod = updated;
+        }
+        final history = _history;
+        if (history != null && history.routeIndex == routeIndex) {
+          final previous = source.episodes.elementAtOrNull(history.episodeIndex);
+          final index = previous == null
+              ? -1
+              : expanded.episodes.indexOf(previous);
+          _history = index < 0 ? null : history.copyWith(episodeIndex: index);
+        }
+      });
+    } finally {
+      if (mounted) setState(() => _readingDirectories = null);
+    }
+  }
+
   Future<void> _openPlayer({
     required int routeIndex,
     required int episodeIndex,
@@ -525,13 +625,29 @@ class _DetailPageState extends State<DetailPage> {
         );
         return;
       }
+      if (routeIndex < 0 || routeIndex >= _routeVod.playSources.length) return;
+      final route = _routeVod.playSources[routeIndex];
+      if (episodeIndex < 0 || episodeIndex >= route.episodes.length) return;
+      final defaultSeason = _defaultSeason;
+      final videoIndices = EpisodeRouteLabels(route, defaultSeason: defaultSeason)
+          .videoIndices;
+      final videoIndex = videoIndices.indexOf(episodeIndex);
+      if (videoIndex < 0) return;
+      final vod = _routeVod.copyWith(playSources: [
+        for (final source in _routeVod.playSources)
+          source.copyWith(episodes: [
+            for (final index in EpisodeRouteLabels(source, defaultSeason: defaultSeason)
+                .videoIndices)
+              source.episodes[index],
+          ]),
+      ]);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage.vod(
             sourceManager: widget.sourceManager,
-            vod: _routeVod,
+            vod: vod,
             initialRouteIndex: routeIndex,
-            initialEpisodeIndex: episodeIndex,
+            initialEpisodeIndex: videoIndex,
             initialPositionMs: positionMs,
             initialQualityLabel: _history?.qualityLabel ?? '',
             onOpenCloudSettings: () {
@@ -595,12 +711,13 @@ class _DetailPageState extends State<DetailPage> {
       final clean = source.name.trim();
       return clean.contains('直连') ? '$clean ($count)' : '$clean ($count) · 直连';
     }
+    final summary = EpisodeRouteLabels(source).countLabel;
     final bound = !_routeNeedsCloudBinding(source);
     final bindTag = bound ? '已绑定' : '未绑·点此扫码';
     if (pan == PanProvider.baidu) {
-      return '百度网盘 ($count) · $bindTag · 自动: SVIP原画/普通1080P';
+      return '百度网盘 ($summary) · $bindTag · 自动: SVIP原画/普通1080P';
     }
-    return '${pan.displayName} ($count) · $bindTag';
+    return '${pan.displayName} ($summary) · $bindTag';
   }
 
   String _bindingPromptForRoute(PlaySource source) {
@@ -639,6 +756,7 @@ class _DetailPageState extends State<DetailPage> {
     ];
     final cleanRemark = TitleCleaner.cleanRemarks(_vod.remarks);
     final showRemarkPill = cleanRemark.isNotEmpty &&
+        !_episodeProgress.hasMatch(cleanRemark) &&
         !TitleCleaner.isDuplicateRemarks(cleanRemark, existingGenreTags);
 
     final cleanDirector = TitleCleaner.cleanPeopleList(_vod.director);
@@ -927,14 +1045,30 @@ class _DetailPageState extends State<DetailPage> {
   String _choiceLabel(VodItem hit) {
     final siblings = widget.choices.where((v) => v.siteKey == hit.siteKey).toList();
     if (siblings.length == 1) return hit.siteName;
-    final edition = hit.title.contains('臻彩') ? '臻彩' : hit.remarks;
+    final edition = _choiceEdition(hit);
+    if (edition.isNotEmpty) return '${hit.siteName} · $edition';
+    if (siblings.where((v) => _choiceEdition(v).isEmpty).length == 1) {
+      return hit.siteName;
+    }
     final index = siblings.indexWhere((v) => v.vodKey == hit.vodKey) + 1;
-    return '${hit.siteName} · ${edition.isEmpty ? "版本 $index" : edition}';
+    return '${hit.siteName} · 版本 $index';
+  }
+
+  String _choiceEdition(VodItem hit) {
+    if (hit.title.contains('臻彩')) return '臻彩';
+    final remark = TitleCleaner.cleanRemarks(hit.remarks);
+    return _episodeProgress.hasMatch(remark) ? '' : remark;
   }
 
   Widget _buildActionBar() {
+    final route = _routeVod.playSources.elementAtOrNull(_selectedRouteIndex);
+    final videos = route == null
+        ? const <int>[]
+        : EpisodeRouteLabels(route, defaultSeason: _defaultSeason).videoIndices;
+    final firstVideo = videos.firstOrNull;
     final hasResume = _history != null &&
         _history!.routeIndex == _selectedRouteIndex &&
+        videos.contains(_history!.episodeIndex) &&
         _history!.positionMs > 3000;
     final primaryLabel = hasResume
         ? '继续播放 ${_history!.episodeName} ${formatPlaybackTime(_history!.positionMs)}'
@@ -944,7 +1078,7 @@ class _DetailPageState extends State<DetailPage> {
       spacing: 12,
       runSpacing: 10,
       children: [
-        if (!_showCinemeta)
+        if (!_showCinemeta && (route == null || firstVideo != null))
           FilledButton.icon(
             autofocus: true,
             onPressed: () {
@@ -955,7 +1089,10 @@ class _DetailPageState extends State<DetailPage> {
                   positionMs: _history!.positionMs,
                 );
               } else {
-                _openPlayer(routeIndex: _selectedRouteIndex, episodeIndex: 0);
+                _openPlayer(
+                  routeIndex: _selectedRouteIndex,
+                  episodeIndex: firstVideo ?? 0,
+                );
               }
             },
             icon: const Icon(Icons.play_arrow_rounded, size: 22),
@@ -979,7 +1116,7 @@ class _DetailPageState extends State<DetailPage> {
           icon: const Icon(Icons.search_rounded, size: 18),
           label: const Text('搜同名'),
         ),
-        if (!_showCinemeta)
+        if (!_showCinemeta && firstVideo != null)
           OutlinedButton.icon(
             onPressed: () => setState(() => _reversedOrder = !_reversedOrder),
             icon: const Icon(Icons.swap_vert_rounded, size: 18),
@@ -1206,8 +1343,11 @@ class _DetailPageState extends State<DetailPage> {
     }
 
     final needsCloudAuth = _routeNeedsCloudBinding(activeSource);
-    final total = activeSource.episodes.length;
-    final routeLabels = EpisodeRouteLabels(activeSource);
+    final routeLabels = EpisodeRouteLabels(
+      activeSource,
+      defaultSeason: _defaultSeason,
+    );
+    final total = routeLabels.videoIndices.length;
     final useChunks = total > 24;
     final chunkCount = useChunks ? (total / _pageChunkSize).ceil() : 1;
     final safeChunk = _selectedChunkIndex.clamp(0, chunkCount - 1);
@@ -1250,6 +1390,24 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ],
             ),
+          ),
+        ],
+
+        if (routeLabels.directoryCount > 0) ...[
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            key: const ValueKey('detail_read_directories'),
+            icon: const Icon(Icons.folder_open_outlined, size: 18),
+            label: Text(
+              _isLoadingDetail || identical(_readingDirectories, activeSource)
+                  ? '正在读取网盘目录…'
+                  : total == 0
+                      ? '重试读取网盘目录'
+                      : '读取其余网盘目录',
+            ),
+            onPressed: _isLoadingDetail || _readingDirectories != null
+                ? null
+                : () => _readDirectories(_routeVod, _selectedRouteIndex),
           ),
         ],
 

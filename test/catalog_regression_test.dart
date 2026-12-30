@@ -1151,15 +1151,15 @@ void main() {
           ),
       ];
       expect(cached.labels, expected);
-      for (var page = 0; page < 15; page++) {
-        final rebuilt = EpisodeRouteLabels(source);
-        expect(identical(rebuilt, cached), true);
-        for (var d = 20 * page; d < 20 * (page + 1); d++) {
-          expect(
-            rebuilt.labels[rebuilt.originalIndex(d, true)],
-            expected[299 - d],
-          );
-        }
+      final playable = [
+        for (final (index, ep) in source.episodes.indexed)
+          if (!ep.isPanLink) index,
+      ];
+      expect(cached.videoIndices, playable);
+      final rebuilt = EpisodeRouteLabels(source);
+      expect(identical(rebuilt, cached), true);
+      for (var d = 0; d < playable.length; d++) {
+        expect(rebuilt.originalIndex(d, true), playable[playable.length - 1 - d]);
       }
       expect(identical(EpisodeRouteLabels(source.copyWith()), cached), false);
     }

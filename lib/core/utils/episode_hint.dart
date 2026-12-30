@@ -6,13 +6,17 @@
   final combined = _seasonEpisodePattern.firstMatch(text);
   final season = combined == null
       ? _seasonNumber(text)
-      : _positiveNumber(combined.group(1), maximum: 99);
+      : int.parse(combined.group(1)!);
   final episode = combined == null
       ? _episodeNumber(text)
       : _positiveNumber(combined.group(2), maximum: 999);
 
   return (season: season, episode: episode);
 }
+
+String formatSeasonEpisode(int season, int episode) =>
+    'S${season.toString().padLeft(2, '0')}'
+    'E${episode.toString().padLeft(2, '0')}';
 
 final RegExp _seasonEpisodePattern = RegExp(
   r'(?:^|[^A-Za-z0-9])S\s*(\d{1,2})[ ._-]*E\s*(\d{1,3})(?![A-Za-z0-9])',
@@ -28,10 +32,10 @@ final RegExp _namedSeasonPattern = RegExp(
 );
 final RegExp _chineseSeasonPattern = RegExp(r'第\s*([一二三四五六七八九十\d]+)\s*季');
 final RegExp _episodePrefixPattern = RegExp(
-  r'(?:^|[^A-Za-z0-9])EP\s*(\d{1,3})(?![A-Za-z0-9])',
+  r'(?:^|[^A-Za-z0-9])EP?\s*(\d{1,3})(?![A-Za-z0-9])',
   caseSensitive: false,
 );
-final RegExp _chineseEpisodePattern = RegExp(r'第\s*(\d{1,3})\s*集');
+final RegExp _chineseEpisodePattern = RegExp(r'第\s*(\d{1,3})\s*[集话]');
 
 int? _seasonNumber(String text) {
   final shortSeason = _shortSeasonPattern.firstMatch(text);
