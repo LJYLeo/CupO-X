@@ -1069,7 +1069,50 @@ class SourceManager extends ChangeNotifier {
       }
       episodes.add(ep);
     }
-    return expanded ? source.copyWith(episodes: episodes) : source;
+    final unique = _mergeQuarkFiles(episodes);
+    if (!expanded && unique.length == episodes.length) return source;
+    return source.copyWith(episodes: unique);
+  }
+
+  static List<PlayEpisode> _mergeQuarkFiles(List<PlayEpisode> episodes) {
+    final result = <PlayEpisode>[];
+    final byFid = <String, int>{};
+    final byMetadata = <(String, int), List<int>>{};
+    final shares = <int, Set<String>>{};
+
+    for (final episode in episodes) {
+      if (episode.panProvider != 'quark' || !episode.isExpandedPanFile) {
+        result.add(episode);
+        continue;
+      }
+      // Rebuild groups on directory retries, including previous backup shares.
+      for (final file in [episode, ...episode.quarkAlternatives]) {
+        final key = (file.panFileName, file.panFileSizeBytes);
+        final candidates = key.$1.isNotEmpty && key.$2 > 0
+            ? byMetadata.putIfAbsent(key, () => [])
+            : null;
+        // Different files in one share can have identical names in subfolders.
+        final index = byFid[file.panFid] ??
+            candidates?.where((i) => !shares[i]!.contains(file.url)).firstOrNull;
+        final entry = file.quarkAlternatives.isEmpty
+            ? file
+            : file.copyWith(quarkAlternatives: const []);
+        if (index == null) {
+          byFid[file.panFid] = result.length;
+          candidates?.add(result.length);
+          shares[result.length] = {file.url};
+          result.add(entry);
+        } else {
+          byFid[file.panFid] = index;
+          if (!shares[index]!.add(file.url)) continue;
+          final primary = result[index];
+          result[index] = primary.copyWith(
+            quarkAlternatives: [...primary.quarkAlternatives, entry],
+          );
+        }
+      }
+    }
+    return result;
   }
 
   static const List<String> _cloudDriveDirectHostSuffixes = [

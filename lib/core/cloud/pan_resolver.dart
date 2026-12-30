@@ -407,6 +407,25 @@ class PanResolver {
     PlayEpisode episode, {
     bool forceRefresh = false,
   }) async {
+    var candidate = episode;
+    if (episode.panProvider == 'quark' && episode.isExpandedPanFile) {
+      for (final backup in episode.quarkAlternatives) {
+        try {
+          return await _resolveSingle(candidate, forceRefresh: forceRefresh);
+        } on PanAuthRequiredException {
+          rethrow;
+        } on Exception {
+          candidate = backup;
+        }
+      }
+    }
+    return _resolveSingle(candidate, forceRefresh: forceRefresh);
+  }
+
+  Future<PlayableStream> _resolveSingle(
+    PlayEpisode episode, {
+    required bool forceRefresh,
+  }) async {
     final parsed = parsePanUrl(
       episode.url,
       fallbackPasscode: episode.passcode,

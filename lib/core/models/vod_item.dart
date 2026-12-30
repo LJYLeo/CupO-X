@@ -40,6 +40,7 @@ class PlayEpisode {
     this.siteKey = '',
     this.playFlag = '',
     this.panSubtitles = const [],
+    this.quarkAlternatives = const [],
   });
 
   final String name;
@@ -71,6 +72,9 @@ class PlayEpisode {
   final String playFlag;
   final List<PanSubtitleRef> panSubtitles;
 
+  /// Other shares of this file, each with its own tokens and subtitles.
+  final List<PlayEpisode> quarkAlternatives;
+
   bool get isPanLink => panProvider.isNotEmpty;
 
   /// Whether this episode points to an already-expanded individual cloud file
@@ -90,6 +94,7 @@ class PlayEpisode {
     String? siteKey,
     String? playFlag,
     List<PanSubtitleRef>? panSubtitles,
+    List<PlayEpisode>? quarkAlternatives,
   }) {
     return PlayEpisode(
       name: name ?? this.name,
@@ -104,6 +109,7 @@ class PlayEpisode {
       siteKey: siteKey ?? this.siteKey,
       playFlag: playFlag ?? this.playFlag,
       panSubtitles: panSubtitles ?? this.panSubtitles,
+      quarkAlternatives: quarkAlternatives ?? this.quarkAlternatives,
     );
   }
 
@@ -119,6 +125,8 @@ class PlayEpisode {
         'panStoken': panStoken,
         if (siteKey.isNotEmpty) 'siteKey': siteKey,
         if (playFlag.isNotEmpty) 'playFlag': playFlag,
+        if (quarkAlternatives.isNotEmpty)
+          'quarkAlternatives': quarkAlternatives.map((e) => e.toJson()).toList(),
         if (panSubtitles.isNotEmpty) 'panSubtitles': panSubtitles.map((s) => s.toJson()).toList(),
       };
 
@@ -135,6 +143,11 @@ class PlayEpisode {
       panStoken: (json['panStoken'] ?? '').toString(),
       siteKey: (json['siteKey'] ?? '').toString(),
       playFlag: (json['playFlag'] ?? '').toString(),
+      quarkAlternatives: [
+        if (json['quarkAlternatives'] is List)
+          for (final entry in (json['quarkAlternatives'] as List).whereType<Map>())
+            PlayEpisode.fromJson(Map<String, dynamic>.from(entry)),
+      ],
       panSubtitles: json['panSubtitles'] is List ? (json['panSubtitles'] as List).whereType<Map>().map((e) => PanSubtitleRef.fromJson(Map<String, dynamic>.from(e))).toList() : const [],
     );
   }

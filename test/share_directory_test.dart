@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cupo_x/core/cloud/pan_resolver.dart';
@@ -47,7 +48,171 @@ class _RetryPanResolver extends PanResolver {
   }
 }
 
+class _FixturePanResolver extends PanResolver {
+  _FixturePanResolver(StorageService storage, this.expansions)
+      : super(storage: storage);
+
+  final Map<String, List<PlayEpisode>> expansions;
+  final requests = <String>[];
+
+  @override
+  Future<List<PlayEpisode>> expandShareEpisodes(
+    PlayEpisode shareEpisode,
+  ) async {
+    requests.add(shareEpisode.url);
+    return expansions[shareEpisode.url] ?? const [];
+  }
+}
+
+_FixturePanResolver _fixture(Map<String, List<PlayEpisode>> expansions) =>
+    _FixturePanResolver(StorageService(), expansions);
+
+PlayEpisode _quarkFile(String url, String fid, String fileName, int size) => PlayEpisode(
+      name: fileName,
+      url: url,
+      panProvider: 'quark',
+      panFid: fid,
+      panFileName: fileName,
+      panFileSizeBytes: size,
+      panFileToken: 'token-$fid',
+      panStoken: 'stoken-$fid',
+    );
+
+PlayEpisode _quarkShare(String slug) => PlayEpisode(
+      name: '夸克分享',
+      url: 'https://pan.quark.cn/s/$slug',
+      panProvider: 'quark',
+    );
+
 void main() {
+  test('Quark shares merge matching files and retain alternatives', () async {
+    const firstUrl = 'https://pan.quark.cn/s/fixture-dedup-one';
+    const secondUrl = 'https://pan.quark.cn/s/fixture-dedup-two';
+    const unresolvedUrl = 'https://pan.quark.cn/s/fixture-dedup-unresolved';
+    final fixture = _fixture({
+      firstUrl: [
+        _quarkFile(firstUrl, 'first-e01', 'Fixture S01E01.mkv', 9878424781),
+        _quarkFile(firstUrl, 'first-e02', 'Fixture S01E02.mkv', 8878424781),
+      ],
+      secondUrl: [
+        _quarkFile(secondUrl, 'second-e01', 'Fixture S01E01.mkv', 9878424781),
+        _quarkFile(secondUrl, 'second-e02', 'Fixture S01E02.mkv', 8878424781),
+      ],
+      unresolvedUrl: const [],
+    });
+    final manager = SourceManager(storage: fixture.storage, panResolver: fixture);
+    addTearDown(manager.dispose);
+
+    final unresolvedDirectory = _quarkShare('fixture-dedup-unresolved');
+    final expanded = await manager.expandPanRoute(
+      PlaySource(
+        name: 'Quark fixture',
+        episodes: [
+          _quarkShare('fixture-dedup-one'),
+          _quarkShare('fixture-dedup-two'),
+          unresolvedDirectory,
+        ],
+      ),
+    );
+
+    expect(fixture.requests, [firstUrl, secondUrl, unresolvedUrl]);
+    expect(expanded.episodes, hasLength(3));
+    final firstEpisode = expanded.episodes[0];
+    final secondEpisode = expanded.episodes[1];
+    expect(firstEpisode.panFileName, 'Fixture S01E01.mkv');
+    expect(firstEpisode.panFid, 'first-e01');
+    expect(firstEpisode.quarkAlternatives, hasLength(1));
+    expect(firstEpisode.quarkAlternatives.single.panFid, 'second-e01');
+    expect(firstEpisode.quarkAlternatives.single.url, secondUrl);
+    expect(
+      firstEpisode.quarkAlternatives.single.panFileToken,
+      'token-second-e01',
+    );
+    expect(secondEpisode.panFileName, 'Fixture S01E02.mkv');
+    expect(secondEpisode.panFid, 'first-e02');
+    expect(secondEpisode.quarkAlternatives, hasLength(1));
+    expect(secondEpisode.quarkAlternatives.single.panFid, 'second-e02');
+    expect(expanded.episodes.last, same(unresolvedDirectory));
+
+    final restored = PlaySource.fromJson(
+      jsonDecode(jsonEncode(expanded.toJson())) as Map<String, dynamic>,
+    );
+    expect(restored.episodes, hasLength(3));
+    expect(restored.episodes[0].panFid, 'first-e01');
+    expect(restored.episodes[0].quarkAlternatives, hasLength(1));
+    expect(restored.episodes[0].quarkAlternatives.single.panFid, 'second-e01');
+    expect(
+      restored.episodes[0].quarkAlternatives.single.panFileToken,
+      'token-second-e01',
+    );
+    expect(restored.episodes[1].quarkAlternatives.single.panFid, 'second-e02');
+    expect(restored.episodes.last.url, unresolvedUrl);
+    expect(await manager.expandPanRoute(restored), same(restored));
+    expect(fixture.requests.last, unresolvedUrl);
+  });
+
+  test('Quark dedup requires matching known metadata across shares', () async {
+    const firstUrl = 'https://pan.quark.cn/s/fixture-guards-one';
+    const secondUrl = 'https://pan.quark.cn/s/fixture-guards-two';
+    const unresolvedUrl = 'https://pan.quark.cn/s/fixture-guards-unresolved';
+    final fixture = _fixture({
+      firstUrl: [
+        _quarkFile(firstUrl, 'shared-fid', 'same-fid.mkv', 0),
+        _quarkFile(firstUrl, 'first-bytes', 'different-bytes.mkv', 101),
+        _quarkFile(firstUrl, 'first-name', 'first-name.mkv', 202),
+        _quarkFile(firstUrl, 'first-unknown-size', 'unknown-size.mkv', 0),
+        _quarkFile(firstUrl, 'same-share-one', 'same-share.mkv', 303),
+        _quarkFile(firstUrl, 'same-share-two', 'same-share.mkv', 303),
+      ],
+      secondUrl: [
+        _quarkFile(secondUrl, 'shared-fid', 'same-fid.mkv', 0),
+        _quarkFile(secondUrl, 'second-bytes', 'different-bytes.mkv', 102),
+        _quarkFile(secondUrl, 'second-name', 'second-name.mkv', 202),
+        _quarkFile(secondUrl, 'second-unknown-size', 'unknown-size.mkv', 0),
+      ],
+      unresolvedUrl: const [],
+    });
+    final manager = SourceManager(storage: fixture.storage, panResolver: fixture);
+    addTearDown(manager.dispose);
+
+    final expanded = await manager.expandPanRoute(
+      PlaySource(
+        name: 'Quark guard fixture',
+        episodes: [
+          _quarkShare('fixture-guards-one'),
+          _quarkShare('fixture-guards-two'),
+          _quarkShare('fixture-guards-unresolved'),
+        ],
+      ),
+    );
+
+    expect(expanded.episodes, hasLength(10));
+    final files = expanded.episodes
+        .where((ep) => ep.isExpandedPanFile)
+        .toList();
+    expect(files, hasLength(9));
+    final sameFid = files.where((ep) => ep.panFid == 'shared-fid').single;
+    expect(sameFid.quarkAlternatives, hasLength(1));
+    expect(sameFid.quarkAlternatives.single.panFid, 'shared-fid');
+    expect(
+      files.where((ep) => ep.panFileName == 'different-bytes.mkv'),
+      hasLength(2),
+    );
+    expect(
+      files.where((ep) => ep.panFileName.endsWith('-name.mkv')),
+      hasLength(2),
+    );
+    expect(
+      files.where((ep) => ep.panFileName == 'unknown-size.mkv'),
+      hasLength(2),
+    );
+    expect(
+      files.where((ep) => ep.panFileName == 'same-share.mkv'),
+      hasLength(2),
+    );
+    expect(expanded.episodes.last.url, unresolvedUrl);
+  });
+
   testWidgets(
     'cloud directories only show selectable episodes after video files are found',
     (tester) async {
