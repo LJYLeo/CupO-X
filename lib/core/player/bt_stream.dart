@@ -7,6 +7,25 @@ import 'package:libtorrent_dart/libtorrent_dart.dart';
 
 import 'torrentio.dart';
 
+({int firstPiece, int readyThroughPiece, int scheduledThroughPiece})
+btStreamPrebufferWindow({
+  required int fileOffset,
+  required int fileSize,
+  required int pieceLength,
+}) {
+  final firstPiece = fileOffset ~/ pieceLength;
+  int pieceForBytes(int bytes) =>
+      (fileOffset + min(bytes, fileSize) - 1) ~/ pieceLength;
+  return (
+    firstPiece: firstPiece,
+    readyThroughPiece: pieceForBytes(512 * 1024),
+    scheduledThroughPiece: pieceForBytes(2 * 1024 * 1024),
+  );
+}
+
+bool btStreamShouldEmitStalledHint(Duration? lastHint, Duration now) =>
+    lastHint == null || now - lastHint >= const Duration(seconds: 1);
+
 /// Keep discovery warm, but remove the only active torrent on close.
 /// Serve only verified pieces, never paths supplied by a torrent.
 class BtStream {
@@ -30,8 +49,20 @@ class BtStream {
   final _reserved = <int>{};
   Future<void>? _rotating;
   void Function(int peers)? onStalled;
+  Stopwatch? _stalledHintClock;
+  Duration? _lastStalledHintAt;
   int _capacity = 0;
   late TorrentFileEntry _file;
+
+  void _hintStalled(int peers) {
+    final callback = onStalled;
+    if (callback == null) return;
+    final clock = _stalledHintClock ??= Stopwatch()..start();
+    final now = clock.elapsed;
+    if (!btStreamShouldEmitStalledHint(_lastStalledHintAt, now)) return;
+    _lastStalledHintAt = now;
+    callback(peers);
+  }
 
   TorrentHandle _attach() {
     _cache = (_root..createSync(recursive: true)).createTempSync('stream-');
@@ -154,7 +185,7 @@ class BtStream {
         // libtorrent torrent_status::downloading_metadata.
         const downloadingMetadata = 2;
         final status = handle.getStatus();
-        if (clock.elapsed.inSeconds >= 6) onStalled?.call(status.numPeers);
+        if (clock.elapsed.inSeconds >= 6) _hintStalled(status.numPeers);
         if (_closed) throw StateError('已取消');
         if (status.state != downloadingMetadata) {
           final files = handle.getFiles();
@@ -192,15 +223,17 @@ class BtStream {
 
   Future<void> _prebuffer(TorrentHandle handle, TorrentFileEntry file) async {
     if (_closed) throw StateError('已取消');
-    const startupBytes = 2 * 1024 * 1024;
     const pollInterval = Duration(milliseconds: 100);
     final pieceLength = handle.pieceLength;
-    final firstPiece = file.offset ~/ pieceLength;
-    final lastByte = file.offset + min(startupBytes, file.size) - 1;
-    final lastPiece = lastByte ~/ pieceLength;
-    final pieces = [for (var i = firstPiece; i <= lastPiece; i++) i];
+    final window = btStreamPrebufferWindow(
+      fileOffset: file.offset,
+      fileSize: file.size,
+      pieceLength: pieceLength,
+    );
+    final firstPiece = window.firstPiece;
+    final lastPiece = window.scheduledThroughPiece;
 
-    for (final piece in pieces) {
+    for (var piece = firstPiece; piece <= lastPiece; piece++) {
       if (!handle.havePiece(piece)) {
         _request(handle, piece, aheadAllowed: false);
       }
@@ -208,7 +241,14 @@ class BtStream {
 
     final clock = Stopwatch()..start();
     while (!_closed) {
-      if (pieces.every(handle.havePiece)) {
+      var ready = true;
+      for (var piece = firstPiece; piece <= window.readyThroughPiece; piece++) {
+        if (!handle.havePiece(piece)) {
+          ready = false;
+          break;
+        }
+      }
+      if (ready) {
         // Let the decoder probe the container index while its view opens.
         final tail = (file.offset + file.size - 1) ~/ pieceLength;
         if (tail > lastPiece &&
@@ -219,7 +259,7 @@ class BtStream {
         return;
       }
       if (clock.elapsed.inSeconds >= 6) {
-        onStalled?.call(handle.getStatus().numPeers);
+        _hintStalled(handle.getStatus().numPeers);
       }
       if (clock.elapsed.inSeconds >= 60) {
         throw TimeoutException('等待视频分片超时');

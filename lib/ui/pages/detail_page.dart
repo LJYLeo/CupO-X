@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/cloud/pan_resolver.dart';
+import '../../core/player/route_probe.dart';
+import '../../core/sources/direct_routes.dart';
 import '../../core/models/media_meta.dart';
 import '../../core/models/playback_models.dart';
 import '../../core/models/vod_item.dart';
@@ -28,6 +30,7 @@ class DetailPage extends StatefulWidget {
     super.key,
     required this.sourceManager,
     required this.initialItem,
+    this.backups = const [],
     this.searchQuery,
     this.onSearchSameTitle,
     this.onOpenCloudSettings,
@@ -35,6 +38,7 @@ class DetailPage extends StatefulWidget {
 
   final SourceManager sourceManager;
   final VodItem initialItem;
+  final List<VodItem> backups;
   final String? searchQuery;
   final ValueChanged<String>? onSearchSameTitle;
   final VoidCallback? onOpenCloudSettings;
@@ -304,6 +308,54 @@ class _DetailPageState extends State<DetailPage> {
   static const int _pageChunkSize = 20;
 
   late VodItem _vod;
+  RouteProbe? _probe;
+  Map<int, Duration> _latencies = const {};
+
+  @override
+  void dispose() {
+    _probe?.close();
+    super.dispose();
+  }
+
+  Future<void> _measureRoutes() async {
+    final vod = _routeVod;
+    final routes = vod.playSources;
+    if (_probe != null || routes.isEmpty) return;
+    final originalIndex = _selectedRouteIndex;
+    final current = routes[originalIndex];
+    final episode = _history?.routeIndex == _selectedRouteIndex
+        ? (matchEpisode(_history!.episodeName, current) ?? 0) : 0;
+    final urls = <int, Uri>{};
+    for (final i in [_selectedRouteIndex, ...routes.asMap().keys]) {
+      if (urls.length >= 6) break;
+      final route = routes[i];
+      if (!directRoute(route)) continue;
+      final index = i == _selectedRouteIndex ? episode
+          : correspondingEpisode(current, episode, route);
+      if (index != null) urls[i] = Uri.parse(route.episodes[index].url);
+    }
+    final probe = RouteProbe();
+    setState(() => _probe = probe);
+    final results = await probe.run(urls);
+    if (!mounted) return;
+    setState(() => _probe = null);
+    if (_routeVod != vod || _isOpeningPlayer || originalIndex != _selectedRouteIndex) return;
+    final best = results.entries.isEmpty ? null : results.entries.reduce(
+        (a, b) => a.value <= b.value ? a : b).key;
+    setState(() {
+      _latencies = results;
+      if (best != null && _history == null && episode == 0 &&
+          correspondingEpisode(current, 0, routes[best]) == 0) {
+        _selectedRouteIndex = best;
+        _selectedChunkIndex = 0;
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+      best == null ? '未测到可用直连，仍可手动播放' :
+      '响应最快：${routes[best].name} · ${results[best]!.inMilliseconds} ms',
+    )));
+  }
+
   MediaMeta? _meta;
   CinemetaTitle? _matchedCinemetaTitle;
   WatchHistoryItem? _history;
@@ -337,9 +389,13 @@ class _DetailPageState extends State<DetailPage> {
     final storage = widget.sourceManager.storage;
     _history = storage.findWatchHistory(_routeVod.siteKey, _routeVod.id);
     _isFavorite = storage.isFavorite(_vod.siteKey, _vod.id);
-    if (_history != null && _routeVod.playSources.isNotEmpty) {
-      _selectedRouteIndex =
-          _history!.routeIndex.clamp(0, _routeVod.playSources.length - 1);
+    final history = _history;
+    if (history != null && _routeVod.playSources.isNotEmpty) {
+      final resume = locateResume(_routeVod.playSources, history.routeIndex,
+          history.episodeIndex, history.episodeName);
+      _history = resume == null ? null : history.copyWith(
+          routeIndex: resume.route, episodeIndex: resume.episode);
+      _selectedRouteIndex = resume?.route ?? 0;
     }
   }
 
@@ -403,23 +459,22 @@ class _DetailPageState extends State<DetailPage> {
     }).catchError((_) {});
 
     try {
-      final detailed = _withOrderedRoutes(await detailFuture);
+      final detailed = withBackups(
+          _withOrderedRoutes(await detailFuture), widget.backups);
       if (!mounted) return;
       setState(() {
         _vod = detailed;
         _isLoadingDetail = false;
         _detailError = '';
-        if (_history != null && _routeVod.playSources.isNotEmpty) {
-          _selectedRouteIndex =
-              _history!.routeIndex.clamp(0, _routeVod.playSources.length - 1);
-        } else {
-          _selectedRouteIndex = 0;
-        }
+        _selectedRouteIndex = 0;
+        _refreshLocalState();
       });
     } catch (e) {
       if (mounted) {
         setState(() {
           _isLoadingDetail = false;
+          _vod = withBackups(_vod, widget.backups);
+          _refreshLocalState();
           _detailError = '详情加载失败：$e';
         });
       }
@@ -866,7 +921,7 @@ class _DetailPageState extends State<DetailPage> {
             onPressed: () {
               if (hasResume) {
                 _openPlayer(
-                  routeIndex: _history!.routeIndex,
+                  routeIndex: _selectedRouteIndex,
                   episodeIndex: _history!.episodeIndex,
                   positionMs: _history!.positionMs,
                 );
@@ -926,6 +981,12 @@ class _DetailPageState extends State<DetailPage> {
                 fontWeight: FontWeight.w700,
               ),
             ),
+            if (!_isLoadingDetail && !_isCinemeta && _routeVod.playSources.length > 1 &&
+                _routeVod.playSources.any(directRoute))
+              TextButton(
+                onPressed: _probe == null ? _measureRoutes : null,
+                child: Text(_probe == null ? '直连测速' : '测速中…'),
+              ),
             if (_isLoadingDetail && _routeVod.playSources.isNotEmpty) ...[
               const SizedBox(width: 10),
               const SizedBox(
@@ -958,7 +1019,8 @@ class _DetailPageState extends State<DetailPage> {
                 if (i > 0) const SizedBox(width: 10),
                 CupoFocusPill(
                   key: ValueKey('detail_route_$i'),
-                  label: _buildRoutePillLabel(_routeVod.playSources[i]),
+                  label: _buildRoutePillLabel(_routeVod.playSources[i]) +
+                      (_latencies.containsKey(i) ? ' · ${_latencies[i]!.inMilliseconds} ms' : ''),
                   selected: !showCinemeta && i == _selectedRouteIndex,
                   autoSelectOnFocus: true,
                   onSelect: () => setState(() {

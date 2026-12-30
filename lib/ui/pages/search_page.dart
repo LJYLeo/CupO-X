@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/playback_models.dart';
 import '../../core/models/vod_item.dart';
+import '../../core/models/site_config.dart';
+import '../../core/sources/direct_routes.dart';
 import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/pinyin_suggest_service.dart';
 import '../../core/sources/source_manager.dart';
@@ -97,6 +99,14 @@ class SearchPageState extends State<SearchPage> {
   String _activeKeyword = '';
   String _selectedSiteFilter = ''; // '' = all sites
   bool? _seriesFilter;
+
+  final _directGroups = DirectGroups();
+  List<VodItem> backupsFor(VodItem item) => _selectedSiteFilter.isEmpty
+      ? _directGroups.alternatives(item) : const [];
+  String _badge(VodItem item) {
+    final count = backupsFor(item).length;
+    return count == 0 ? item.siteName : '${count + 1} 个站源';
+  }
 
   String get activeKeyword => _activeKeyword;
 
@@ -442,7 +452,10 @@ class SearchPageState extends State<SearchPage> {
                 : 2;
         _groups[group].add(chunk);
         _bySite[chunk.siteKey] = chunk;
+        final cms = !chunk.isPanSite && widget.sourceManager.sites.any((s) =>
+            s.key == chunk.siteKey && (s.type == SiteType.cmsJson || s.type == SiteType.cmsXml));
         for (var i = 0; i < chunk.items.length; i++) {
+          if (cms && !_directGroups.showCard(chunk.items[i])) continue;
           _cards[group].add((chunk, i));
         }
         _publish(immediate: first);
@@ -467,6 +480,7 @@ class SearchPageState extends State<SearchPage> {
     _frameQueued = false;
     _posters = SearchPosterIndex();
     _bySite.clear();
+    _directGroups.clear();
     for (final group in _groups) {
       group.clear();
     }
@@ -1218,7 +1232,7 @@ class SearchPageState extends State<SearchPage> {
                             posterUrl: item.posterUrl,
                             remarks: _resultRemark(item),
                             score: item.score,
-                            siteBadge: item.siteName,
+                            siteBadge: _badge(item),
                             playSources: item.playSources,
                             isPanSource: chunk.siteKey == CinemetaService.siteKey
                                 ? null
@@ -1612,7 +1626,7 @@ class SearchPageState extends State<SearchPage> {
                       posterUrl: item.posterUrl,
                       remarks: _resultRemark(item),
                       score: item.score,
-                      siteBadge: item.siteName,
+                      siteBadge: _badge(item),
                       playSources: item.playSources,
                       isPanSource: chunk.siteKey == CinemetaService.siteKey
                           ? null

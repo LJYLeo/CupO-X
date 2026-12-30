@@ -780,11 +780,21 @@ class StorageService {
     return map;
   }
 
-  Future<void> _flushMetaCacheMap() async {
+  // Coalesce concurrent poster backfills into a single JSON snapshot.
+  // Release the slot before encoding so later mutations schedule a new flush.
+  Future<void>? _pendingMetaFlush;
+  Future<void> _flushMetaCacheMap() => _pendingMetaFlush ??=
+      Future<void>.delayed(const Duration(milliseconds: 40), () async {
+        _pendingMetaFlush = null;
+        await _writeMetaSnapshot();
+      });
+
+  Future<void> _writeMetaSnapshot() async {
     final map = _metaCacheDisk;
     if (map == null) return;
     final dir = await _ensureSupportDir();
     final file = File('${dir.path}${Platform.pathSeparator}$mediaMetaCacheFileName');
+    if (!identical(map, _metaCacheDisk)) return;
     final payload = map.map((k, v) => MapEntry(k, v.toJson()));
     await _atomicWriteString(file, jsonEncode(payload));
   }
@@ -834,6 +844,8 @@ class StorageService {
   }
 
   Future<void> clearMediaMetaCache() async {
+    final pending = _pendingMetaFlush;
+    if (pending != null) await pending;
     _metaCacheDisk = <String, MediaMeta>{};
     _metaCacheLoadFuture = null;
     final dir = await _ensureSupportDir();

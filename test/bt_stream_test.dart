@@ -7,6 +7,65 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:libtorrent_dart/libtorrent_dart.dart';
 
 void main() {
+  test('prebuffer starts at 512 KiB and schedules the 2 MiB head', () {
+    const kib = 1024;
+    final aligned = btStreamPrebufferWindow(
+      fileOffset: 0,
+      fileSize: 8 * 1024 * kib,
+      pieceLength: 256 * kib,
+    );
+    expect(aligned.firstPiece, 0);
+    expect(aligned.readyThroughPiece, 1);
+    expect(aligned.scheduledThroughPiece, 7);
+
+    // Starting one byte into the torrent makes the 512 KiB prefix cross a
+    // third piece, while the full 2 MiB head still covers nine pieces.
+    final unaligned = btStreamPrebufferWindow(
+      fileOffset: 1,
+      fileSize: 8 * 1024 * kib,
+      pieceLength: 256 * kib,
+    );
+    expect(unaligned.firstPiece, 0);
+    expect(unaligned.readyThroughPiece, 2);
+    expect(unaligned.scheduledThroughPiece, 8);
+
+    // If the 512 KiB threshold ends one byte past a large piece boundary,
+    // wait for the next piece to keep the prefix contiguous.
+    final boundary = btStreamPrebufferWindow(
+      fileOffset: 1536 * kib + 1,
+      fileSize: 8 * 1024 * kib,
+      pieceLength: 2048 * kib,
+    );
+    expect(boundary.firstPiece, 0);
+    expect(boundary.readyThroughPiece, 1);
+    expect(boundary.scheduledThroughPiece, 1);
+
+    final shortFile = btStreamPrebufferWindow(
+      fileOffset: 2 * 256 * kib,
+      fileSize: 100 * kib,
+      pieceLength: 256 * kib,
+    );
+    expect(shortFile.firstPiece, 2);
+    expect(shortFile.readyThroughPiece, 2);
+    expect(shortFile.scheduledThroughPiece, 2);
+  });
+
+  test('stalled hints are limited to one per second', () {
+    expect(btStreamShouldEmitStalledHint(null, Duration.zero), isTrue);
+    const lastHint = Duration(seconds: 6);
+    expect(
+      btStreamShouldEmitStalledHint(
+        lastHint,
+        const Duration(milliseconds: 6999),
+      ),
+      isFalse,
+    );
+    expect(
+      btStreamShouldEmitStalledHint(lastHint, const Duration(seconds: 7)),
+      isTrue,
+    );
+  });
+
   test(
     'local verified torrent serves ranges across piece boundaries',
     () async {

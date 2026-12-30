@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/playback_models.dart';
 import '../../core/models/vod_item.dart';
+import '../../core/sources/direct_routes.dart';
 import '../../core/sources/douban_discovery_engine.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/utils/crash_blackbox.dart';
@@ -661,9 +662,11 @@ class _CupoShellState extends State<CupoShell> with WidgetsBindingObserver {
     final originTab = _selectedIndex;
     final searchQuery =
         originTab == 2 ? _searchPageKey.currentState?.activeKeyword : null;
+    final backups = originTab == 2 ? _searchPageKey.currentState?.backupsFor(item) : null;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => DetailPage(
+          backups: backups ?? const [],
           sourceManager: widget.sourceManager,
           initialItem: item,
           searchQuery: searchQuery,
@@ -706,13 +709,19 @@ class _CupoShellState extends State<CupoShell> with WidgetsBindingObserver {
 
       final history = widget.sourceManager.storage
           .findWatchHistory(target.siteKey, target.id);
+      final resume = history == null ? null : locateResume(
+          target.playSources, history.routeIndex, history.episodeIndex, history.episodeName);
+      if (history != null && resume == null) {
+        await _openDetail(target);
+        return;
+      }
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage.vod(
             sourceManager: widget.sourceManager,
             vod: target,
-            initialRouteIndex: history?.routeIndex ?? 0,
-            initialEpisodeIndex: history?.episodeIndex ?? 0,
+            initialRouteIndex: resume?.route ?? 0,
+            initialEpisodeIndex: resume?.episode ?? 0,
             initialPositionMs: history?.positionMs ?? 0,
             initialQualityLabel: history?.qualityLabel ?? '',
             onOpenCloudSettings: () =>

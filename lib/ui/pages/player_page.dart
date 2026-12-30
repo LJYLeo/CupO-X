@@ -10,6 +10,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../../core/sources/direct_routes.dart';
 import '../../core/cast/dlna_cast_service.dart';
 import '../../core/cast/ios_native_cast_bridge.dart';
 import '../../core/cloud/local_stream_proxy.dart';
@@ -3436,21 +3437,26 @@ class _PlayerPageState extends State<PlayerPage> {
         nextRouteIndex == _routeIndex) {
       return;
     }
+    final nextSource = vod.playSources[nextRouteIndex];
+    final current = _currentSource;
+    if (current == null || nextSource.episodes.isEmpty) return;
+    final matched = correspondingEpisode(current, _episodeIndex, nextSource);
+    if (matched == null && current.episodes.isNotEmpty) {
+      if (!isAutoFailover) _showHudHint('未匹配到当前集，请在详情页手动选集');
+      return;
+    }
     if (!isAutoFailover) {
       _vodRouteFailover.reset(nextRouteIndex);
       _directLinkRefreshGuard.reset();
       _persistWatchProgress();
     }
     _nextEpisodePrefetch.clear();
-    final nextSource = vod.playSources[nextRouteIndex];
-    final nextEpIdx = nextSource.episodes.isEmpty
-        ? 0
-        : _episodeIndex.clamp(0, nextSource.episodes.length - 1);
+    final nextEpIdx = matched ?? 0;
     final keepPos = overrideKeepPosMs ?? (_position.inMilliseconds > 2000 ? _position.inMilliseconds : _pendingSeekMs);
     setState(() {
       _routeIndex = nextRouteIndex;
       _episodeIndex = nextEpIdx;
-      _pendingSeekMs = keepPos;
+      _pendingSeekMs = matched == null ? 0 : keepPos;
       _position = Duration.zero;
       _duration = Duration.zero;
     });
@@ -3465,7 +3471,9 @@ class _PlayerPageState extends State<PlayerPage> {
     final next = _vodRouteFailover.nextUntriedRoute(
       totalRoutes: vod.playSources.length,
       currentRouteIndex: _routeIndex,
-      isEligible: (i) => vod.playSources[i].episodes.isNotEmpty,
+      isEligible: (i) => vod.playSources[i].episodes.isNotEmpty &&
+          (_currentSource!.episodes.isEmpty || correspondingEpisode(
+              _currentSource!, _episodeIndex, vod.playSources[i]) != null),
     );
     if (next == null) return false;
     _switchVodRoute(next, isAutoFailover: true, overrideKeepPosMs: keepPosMs);

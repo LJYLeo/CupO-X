@@ -28,6 +28,7 @@ import 'live_engine.dart';
 import 'pan_site_engine.dart';
 import 'pinyin_suggest_service.dart';
 import 'subscription_loader.dart';
+import 'search_health.dart';
 
 typedef _CatalogSnapshot = ({
   String url,
@@ -102,6 +103,9 @@ class SourceManager extends ChangeNotifier {
   late final DoubanDiscoveryEngine _doubanDiscovery;
   late final PinyinSuggestService _pinyinSuggest;
   late final UpdateService _updateService;
+
+  final _searchHealth = SearchHealth();
+  String _healthKey(SiteConfig site) => '${site.key}|${site.apiUrl}';
 
   List<SiteConfig> _sites = const [];
   List<LiveSourceConfig> _liveSources = const [];
@@ -1243,6 +1247,17 @@ class SourceManager extends ChangeNotifier {
       panFirst: preferPanFirst,
     );
 
+    // Explicit site requests bypass cooldown. Keep the existing priority
+    // order within each health tier and allow recovery after a local outage.
+    if (sitesOverride == null) {
+      final available = candidates.where((s) => !_searchHealth.paused(_healthKey(s))).toList();
+      if (available.isNotEmpty) {
+        candidates
+          ..clear()
+          ..addAll(available.where((s) => _searchHealth.penalty(_healthKey(s)) == 0))
+          ..addAll(available.where((s) => _searchHealth.penalty(_healthKey(s)) > 0));
+      }
+    }
     final searchBuiltIn = includeCinemeta && torrentioEnabled;
     if (candidates.isEmpty && !searchBuiltIn) {
       return const Stream<SearchChunk>.empty();
@@ -1274,6 +1289,8 @@ class SourceManager extends ChangeNotifier {
 
     final controller = StreamController<SearchChunk>();
     final active = <SearchRequest>{};
+    final failedSites = <String>[];
+    var anySuccess = false;
     final cinemetaToken = searchBuiltIn ? CancelToken() : null;
     void stop() {
       _searches.remove(stop);
@@ -1303,6 +1320,8 @@ class SourceManager extends ChangeNotifier {
                   },
               shared: site.type == SiteType.catvodJs);
           if (controller.isClosed) return;
+          anySuccess = true;
+          _searchHealth.record(_healthKey(site), true);
           controller.add(SearchChunk(
             siteKey: site.key,
             siteName: site.name,
@@ -1311,6 +1330,7 @@ class SourceManager extends ChangeNotifier {
           ));
         } catch (e) {
           if (controller.isClosed) return;
+          failedSites.add(_healthKey(site));
           controller.add(SearchChunk(
             siteKey: site.key,
             siteName: site.name,
@@ -1362,6 +1382,12 @@ class SourceManager extends ChangeNotifier {
         for (var i = 0; i < concurrency && i < candidates.length; i++) worker(),
       ]);
       if (controller.isClosed) return;
+      // A total outage is not reliable evidence against individual sites.
+      if (anySuccess) {
+        for (final key in failedSites) {
+          _searchHealth.record(key, false);
+        }
+      }
       _searches.remove(stop);
       controller.add(const SearchChunk(
         siteKey: '',
