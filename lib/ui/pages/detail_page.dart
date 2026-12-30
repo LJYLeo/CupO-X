@@ -1529,15 +1529,25 @@ class _DetailPageState extends State<DetailPage> {
               physics: const NeverScrollableScrollPhysics(),
               itemCount: visibleCount,
               isLongTitleMode: routeLabels.hasLongNames,
+              shortTileHeight: activeSource.episodes.any(
+                (episode) => episode.isExpandedPanFile &&
+                    episode.panFileSizeBytes > 0,
+              )
+                  ? 54
+                  : EpisodePickerHelper.minTileHeight,
               itemBuilder: (_, idx, layout) {
                 final originalIndex =
                     routeLabels.originalIndex(start + idx, _reversedOrder);
                 final isResumedEp = _history != null &&
                     _history!.routeIndex == _selectedRouteIndex &&
                     _history!.episodeIndex == originalIndex;
-                final fullName = EpisodePickerHelper.fullTitle(
-                    activeSource.episodes[originalIndex]);
+                final episode = activeSource.episodes[originalIndex];
+                final fullName = EpisodePickerHelper.fullTitle(episode);
                 final displayLabel = routeLabels.labels[originalIndex];
+                final fileSize = episode.isExpandedPanFile &&
+                        episode.panFileSizeBytes > 0
+                    ? formatBytes(episode.panFileSizeBytes)
+                    : null;
 
                 return EpisodeInteractiveTile(
                   key: ValueKey('detail_episode_tile_$originalIndex'),
@@ -1587,66 +1597,61 @@ class _DetailPageState extends State<DetailPage> {
                     alignment: layout.isLongTitleMode
                         ? Alignment.centerLeft
                         : Alignment.center,
-                    child: Align(
-                      alignment: layout.isLongTitleMode
-                          ? Alignment.centerLeft
-                          : Alignment.center,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        mainAxisAlignment: layout.isLongTitleMode
-                            ? MainAxisAlignment.start
-                            : MainAxisAlignment.center,
-                        children: [
-                          if (isResumedEp) ...[
-                            const Icon(
-                              Icons.play_arrow_rounded,
-                              size: 16,
-                              color: CupoColors.red,
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                        if (layout.isLongTitleMode)
-                          Expanded(
-                            child: Text(
-                              displayLabel,
-                              softWrap: true,
-                              maxLines: layout.maxLines,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.left,
-                              style: TextStyle(
-                                color: isResumedEp || focused
-                                    ? Colors.white
-                                    : CupoColors.textPrimary,
-                                fontSize: 12.5,
-                                height: 1.35,
-                                fontWeight: isResumedEp || focused
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                          )
-                        else
-                          Flexible(
-                            child: Text(
-                              displayLabel,
-                              softWrap: false,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: isResumedEp || focused
-                                    ? Colors.white
-                                    : CupoColors.textPrimary,
-                                fontSize: 12.5,
-                                height: 1.25,
-                                fontWeight: isResumedEp || focused
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
+                    child: Row(
+                      mainAxisAlignment: layout.isLongTitleMode
+                          ? MainAxisAlignment.start
+                          : MainAxisAlignment.center,
+                      children: [
+                        if (isResumedEp) ...[
+                          const Icon(
+                            Icons.play_arrow_rounded,
+                            size: 16,
+                            color: CupoColors.red,
                           ),
+                          const SizedBox(width: 4),
+                        ],
+                        Flexible(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: layout.isLongTitleMode
+                                ? CrossAxisAlignment.start
+                                : CrossAxisAlignment.center,
+                            children: [
+                              Text(
+                                displayLabel,
+                                softWrap: layout.isLongTitleMode,
+                                maxLines: layout.maxLines,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: layout.isLongTitleMode
+                                    ? TextAlign.left
+                                    : TextAlign.center,
+                                style: TextStyle(
+                                  color: isResumedEp || focused
+                                      ? Colors.white
+                                      : CupoColors.textPrimary,
+                                  fontSize: 12.5,
+                                  height: layout.isLongTitleMode ? 1.35 : 1.25,
+                                  fontWeight: isResumedEp || focused
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                              if (fileSize != null)
+                                Text(
+                                  fileSize,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: CupoColors.textSecondary,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ],
-                    ),
                     ),
                   ),
                 );

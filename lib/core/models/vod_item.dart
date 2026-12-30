@@ -35,6 +35,7 @@ class PlayEpisode {
     this.panFid = '',
     this.panFileToken = '',
     this.panFileName = '',
+    this.panFileSizeBytes = 0,
     this.panStoken = '',
     this.siteKey = '',
     this.playFlag = '',
@@ -56,6 +57,9 @@ class PlayEpisode {
 
   /// Original cloud drive file name including extension (for temp-dir reuse matching).
   final String panFileName;
+
+  /// Original cloud file size in bytes. Zero means the listing omitted it.
+  final int panFileSizeBytes;
 
   /// Share page `stoken` bound to [panFileToken] during share expansion.
   final String panStoken;
@@ -81,6 +85,7 @@ class PlayEpisode {
     String? panFid,
     String? panFileToken,
     String? panFileName,
+    int? panFileSizeBytes,
     String? panStoken,
     String? siteKey,
     String? playFlag,
@@ -94,6 +99,7 @@ class PlayEpisode {
       panFid: panFid ?? this.panFid,
       panFileToken: panFileToken ?? this.panFileToken,
       panFileName: panFileName ?? this.panFileName,
+      panFileSizeBytes: panFileSizeBytes ?? this.panFileSizeBytes,
       panStoken: panStoken ?? this.panStoken,
       siteKey: siteKey ?? this.siteKey,
       playFlag: playFlag ?? this.playFlag,
@@ -109,6 +115,7 @@ class PlayEpisode {
         'panFid': panFid,
         'panFileToken': panFileToken,
         'panFileName': panFileName,
+        if (panFileSizeBytes > 0) 'panFileSizeBytes': panFileSizeBytes,
         'panStoken': panStoken,
         if (siteKey.isNotEmpty) 'siteKey': siteKey,
         if (playFlag.isNotEmpty) 'playFlag': playFlag,
@@ -124,6 +131,7 @@ class PlayEpisode {
       panFid: (json['panFid'] ?? '').toString(),
       panFileToken: (json['panFileToken'] ?? '').toString(),
       panFileName: (json['panFileName'] ?? '').toString(),
+      panFileSizeBytes: int.tryParse((json['panFileSizeBytes'] ?? '').toString()) ?? 0,
       panStoken: (json['panStoken'] ?? '').toString(),
       siteKey: (json['siteKey'] ?? '').toString(),
       playFlag: (json['playFlag'] ?? '').toString(),

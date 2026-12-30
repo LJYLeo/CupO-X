@@ -7,6 +7,7 @@ import 'package:cupo_x/core/storage/storage_service.dart';
 import 'package:cupo_x/ui/pages/detail_page.dart';
 import 'package:cupo_x/ui/pages/player_page.dart';
 import 'package:cupo_x/ui/theme/cupo_theme.dart';
+import 'package:cupo_x/ui/widgets/episode_picker_widgets.dart';
 import 'package:cupo_x/ui/widgets/tv_focusable.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -38,6 +39,7 @@ class _RetryPanResolver extends PanResolver {
         url: 'https://pan.quark.cn/s/fixture-share-one',
         panProvider: 'quark',
         panFid: 'file-fid-one',
+        panFileSizeBytes: 9878424781,
       ),
     ];
   }
@@ -144,6 +146,24 @@ void main() {
       final second = find.text('S01E02');
       expect(first, findsOneWidget);
       expect(second, findsOneWidget);
+      final firstTile = find.ancestor(
+        of: first,
+        matching: find.byType(EpisodeInteractiveTile),
+      );
+      final secondTile = find.ancestor(
+        of: second,
+        matching: find.byType(EpisodeInteractiveTile),
+      );
+      expect(firstTile, findsOneWidget);
+      expect(secondTile, findsOneWidget);
+      expect(
+        find.descendant(of: firstTile, matching: find.text('9.2 GB')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: secondTile, matching: find.text('9.2 GB')),
+        findsNothing,
+      );
       expect(
         tester.getTopLeft(first).dx,
         lessThan(tester.getTopLeft(second).dx),
@@ -165,4 +185,23 @@ void main() {
       sourceManager.dispose();
     },
   );
+
+  test('PlayEpisode persists pan file size and defaults older JSON to zero', () {
+    const episode = PlayEpisode(
+      name: 'Fixture_s1e1_1080p.mkv',
+      url: 'https://pan.quark.cn/s/fixture-share-one',
+      panProvider: 'quark',
+      panFid: 'file-fid-one',
+      panFileSizeBytes: 9878424781,
+    );
+
+    final copied = episode.copyWith();
+    final restored = PlayEpisode.fromJson(copied.toJson());
+    expect(restored.panFileSizeBytes, 9878424781);
+    expect(
+      PlayEpisode.fromJson({'name': 'Older fixture', 'url': 'fixture-url'})
+          .panFileSizeBytes,
+      0,
+    );
+  });
 }

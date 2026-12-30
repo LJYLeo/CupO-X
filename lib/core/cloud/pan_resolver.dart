@@ -300,6 +300,7 @@ class PanResolver {
           panFid: f.fsId,
           panFileToken: res.shareCookie,
           panFileName: f.fileName,
+          panFileSizeBytes: f.size,
           panStoken: metaToken,
           panSubtitles: matchedSubs
               .map(
@@ -383,6 +384,7 @@ class PanResolver {
         panFid: f.fid,
         panFileToken: f.shareFidToken,
         panFileName: f.fileName,
+        panFileSizeBytes: f.size,
         panStoken: stoken,
         panSubtitles: matchedSubs
             .map(
