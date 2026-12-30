@@ -1131,6 +1131,7 @@ class _DetailPageState extends State<DetailPage> {
     final showTorrentio = _showTorrentio;
     final remark = TitleCleaner.cleanRemarks(_routeVod.remarks);
     final progress = showTorrentio ? null : _episodeProgress.firstMatch(remark);
+    final episodeNumber = int.tryParse(progress?[1] ?? '') ?? progress?[1];
     final choices = [
       if (!widget.choices.any((hit) => hit.vodKey == _vod.vodKey)) _vod,
       ...widget.choices,
@@ -1207,7 +1208,7 @@ class _DetailPageState extends State<DetailPage> {
               const SizedBox(width: 10),
               _MetaPill(
                 text: remark.startsWith('更新')
-                    ? '更新至第${progress[1]}${progress[2]}'
+                    ? '更新至第$episodeNumber${progress[2]}'
                     : remark,
               ),
             ],
@@ -1234,6 +1235,41 @@ class _DetailPageState extends State<DetailPage> {
                 fontWeight: FontWeight.w700,
               ),
             ),
+            if (showTorrentio || routes.isNotEmpty) const SizedBox(width: 10),
+            if (showTorrentio)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 4),
+                child: _MetaPill(text: 'BT 播放'),
+              )
+            else if (routes.isNotEmpty)
+              Flexible(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < routes.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 10),
+                        CupoFocusPill(
+                          key: ValueKey('detail_route_$i'),
+                          label: _buildRoutePillLabel(routes[i]) +
+                              (_latencies.containsKey(i)
+                                  ? ' · ${_latencies[i]!.inMilliseconds} ms'
+                                  : ''),
+                          selected: i == _selectedRouteIndex,
+                          autoSelectOnFocus: true,
+                          onSelect: () => setState(() {
+                            _requestId++;
+                            _pendingKey = null;
+                            _selectedRouteIndex = i;
+                            _selectedChunkIndex = 0;
+                          }),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
             if (!showTorrentio &&
                 !_isLoadingDetail &&
                 !_isCinemeta &&
@@ -1256,39 +1292,6 @@ class _DetailPageState extends State<DetailPage> {
             ],
           ],
         ),
-        const SizedBox(height: 10),
-        if (showTorrentio)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 4),
-            child: _MetaPill(text: 'BT 播放'),
-          )
-        else if (routes.isNotEmpty)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              children: [
-                for (var i = 0; i < routes.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 10),
-                  CupoFocusPill(
-                    key: ValueKey('detail_route_$i'),
-                    label: _buildRoutePillLabel(routes[i]) +
-                        (_latencies.containsKey(i)
-                            ? ' · ${_latencies[i]!.inMilliseconds} ms'
-                            : ''),
-                    selected: i == _selectedRouteIndex,
-                    autoSelectOnFocus: true,
-                    onSelect: () => setState(() {
-                      _requestId++;
-                      _pendingKey = null;
-                      _selectedRouteIndex = i;
-                      _selectedChunkIndex = 0;
-                    }),
-                  ),
-                ],
-              ],
-            ),
-          ),
         if (widget.sourceManager.torrentioEnabled &&
             (_isCinemeta || _openedTorrentio))
           Visibility(

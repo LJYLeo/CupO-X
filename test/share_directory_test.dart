@@ -78,7 +78,7 @@ void main() {
         title: 'Fixture Series',
         year: '2024',
         typeName: '剧集',
-        remarks: '更新至第2集',
+        remarks: '更新至02集',
         playSources: [
           PlaySource(
             name: '夸克网盘',
