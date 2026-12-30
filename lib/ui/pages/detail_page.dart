@@ -375,9 +375,30 @@ class EpisodeRouteLabels {
 
 class _DetailPageState extends State<DetailPage> {
   static const int _pageChunkSize = 20;
-  static final _episodeProgress = RegExp(
-    r'^(?:更新(?:至|到)?\s*第?|全\s*)\s*(\d+)\s*([集话期])$',
+  static final _update = RegExp(r'^更新(?:至|到)?第?(\d+)([集话期])$');
+  static final _complete = RegExp(
+    r'^(?:(?:已?完结|已?完播)[·，,/]?)?全(\d+)([集话期])$',
   );
+
+  static final _finalEpisode = RegExp(r'^第?(\d+)([集话期])(?:已?完结|已?完播)$');
+
+  // Progress belongs to the selected source. File counts can include editions.
+  static ({String text, bool ongoing})? _progress(String remark) {
+    final value = remark.replaceAll(RegExp(r'\s+'), '');
+    if (const {'已完结', '完结', '已完播', '完播', '全集'}.contains(value)) {
+      return (text: '已完结', ongoing: false);
+    }
+    final update = _update.firstMatch(value);
+    final match = update ?? _complete.firstMatch(value) ?? _finalEpisode.firstMatch(value);
+    if (match == null) return null;
+    final count = int.tryParse(match[1]!);
+    if (count == null || count < 1) return null;
+    final amount = '$count${match[2]}';
+    return (
+      text: update != null ? '更新至第$amount' : '已完结 · 全$amount',
+      ongoing: update != null,
+    );
+  }
 
   late VodItem _vod;
   RouteProbe? _probe;
@@ -776,9 +797,12 @@ class _DetailPageState extends State<DetailPage> {
       if (_vod.typeName.isNotEmpty) _vod.typeName,
       ...metaGenres,
     ];
-    final cleanRemark = TitleCleaner.cleanRemarks(_vod.remarks);
+    final cleanRemark = _showTorrentio
+        ? ''
+        : TitleCleaner.cleanRemarks(_routeVod.remarks);
+    final progress = _progress(cleanRemark);
     final showRemarkPill = cleanRemark.isNotEmpty &&
-        !_episodeProgress.hasMatch(cleanRemark) &&
+        progress == null &&
         !TitleCleaner.isDuplicateRemarks(cleanRemark, existingGenreTags);
 
     final cleanDirector = TitleCleaner.cleanPeopleList(_vod.director);
@@ -866,7 +890,16 @@ class _DetailPageState extends State<DetailPage> {
                                           _MetaPill(text: _vod.area),
                                         if (_vod.typeName.isNotEmpty)
                                           _MetaPill(text: _vod.typeName),
-                                        if (showRemarkPill)
+                                        if (progress != null && progress.ongoing)
+                                          _MetaPill(
+                                            text: progress.text,
+                                            color: CupoColors.success,
+                                            background: CupoColors.success
+                                                .withValues(alpha: 0.14),
+                                          )
+                                        else if (progress != null)
+                                          _MetaPill(text: progress.text)
+                                        else if (showRemarkPill)
                                           _MetaPill(text: cleanRemark),
                                       ],
                                     ),
@@ -1067,7 +1100,7 @@ class _DetailPageState extends State<DetailPage> {
   String _choiceEdition(VodItem hit) {
     if (hit.title.contains('臻彩')) return '臻彩';
     final remark = TitleCleaner.cleanRemarks(hit.remarks);
-    return _episodeProgress.hasMatch(remark) ? '' : remark;
+    return _progress(remark) == null ? remark : '';
   }
 
   Widget _buildActionBar() {
@@ -1139,9 +1172,6 @@ class _DetailPageState extends State<DetailPage> {
   Widget _buildResourceSources() {
     final hasTorrentio = widget.sourceManager.torrentioEnabled;
     final showTorrentio = _showTorrentio;
-    final remark = TitleCleaner.cleanRemarks(_routeVod.remarks);
-    final progress = showTorrentio ? null : _episodeProgress.firstMatch(remark);
-    final episodeNumber = int.tryParse(progress?[1] ?? '') ?? progress?[1];
     final choices = [
       if (!widget.choices.any((hit) => hit.vodKey == _vod.vodKey)) _vod,
       ...widget.choices,
@@ -1214,14 +1244,6 @@ class _DetailPageState extends State<DetailPage> {
                       ),
               ),
             ),
-            if (progress != null) ...[
-              const SizedBox(width: 10),
-              _MetaPill(
-                text: remark.startsWith('更新')
-                    ? '更新至第$episodeNumber${progress[2]}'
-                    : remark,
-              ),
-            ],
           ],
         ),
         if (_pendingKey != null) const LinearProgressIndicator(),

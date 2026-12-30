@@ -353,6 +353,120 @@ void main() {
     },
   );
 
+  testWidgets(
+    'detail progress follows the selected source without changing source labels',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tempDir = Directory.systemTemp.createTempSync(
+        'cupox_detail_progress_',
+      );
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      final sourceManager = await tester.runAsync(() async {
+        final storage = StorageService(supportDirectory: tempDir);
+        await storage.init();
+        await storage.setDoubanScrapeEnabled(false);
+        final manager = SourceManager(
+          storage: storage,
+          panResolver: _FixturePanResolver(storage, const {}),
+        );
+        await manager.init();
+        return manager;
+      });
+      expect(sourceManager, isNotNull);
+      final manager = sourceManager!;
+      addTearDown(manager.dispose);
+
+      const route = PlaySource(
+        name: 'Fixture Route',
+        episodes: [
+          PlayEpisode(
+            name: 'Episode 1',
+            url: 'https://fixture.invalid/episode-1',
+          ),
+        ],
+      );
+      const updating = VodItem(
+        id: 'updating',
+        siteKey: 'fixture',
+        siteName: 'Fixture Feed',
+        title: 'Fixture Series',
+        year: '2024',
+        remarks: '更新至02集',
+        playSources: [route],
+      );
+      final complete30 = updating.copyWith(
+        id: 'complete30',
+        remarks: '全30集',
+      );
+      final complete = updating.copyWith(id: 'complete', remarks: '完结');
+      final unknown = updating.copyWith(id: 'unknown', remarks: '');
+      final choices = [updating, complete30, complete, unknown];
+      var selected = updating;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: CupoTheme.build(),
+          home: StatefulBuilder(
+            builder: (_, update) => DetailPage(
+              key: ValueKey('page-${selected.vodKey}'),
+              sourceManager: manager,
+              initialItem: selected,
+              choices: choices,
+              onChoose: (hit) => update(() => selected = hit),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      void expectSourceLabelsHaveNoProgress() {
+        for (final choice in choices) {
+          final pill = tester.widget<CupoFocusPill>(
+            find.byKey(ValueKey(choice.vodKey)),
+          );
+          expect(pill.label, isNot(contains('更新至')));
+          expect(pill.label, isNot(contains('全30集')));
+          expect(pill.label, isNot(contains('完结')));
+        }
+      }
+
+      Future<void> choose(VodItem item) async {
+        final target = find.byKey(ValueKey(item.vodKey));
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      final yearPosition = tester.getTopLeft(find.text('2024'));
+      final updatePosition = tester.getTopLeft(find.text('更新至第2集'));
+      final sourcePosition = tester.getTopLeft(find.text('资源来源'));
+      expect((yearPosition.dy - updatePosition.dy).abs(), lessThan(24));
+      expect(updatePosition.dy, lessThan(sourcePosition.dy));
+      expect(find.text('更新至第2集'), findsOneWidget);
+      expectSourceLabelsHaveNoProgress();
+
+      await choose(complete30);
+      expect(find.text('已完结 · 全30集'), findsOneWidget);
+      expect(find.text('更新至第2集'), findsNothing);
+      expectSourceLabelsHaveNoProgress();
+
+      await choose(complete);
+      expect(find.text('已完结'), findsOneWidget);
+      expect(find.text('已完结 · 全30集'), findsNothing);
+      expectSourceLabelsHaveNoProgress();
+
+      await choose(unknown);
+      expect(find.text('已完结'), findsNothing);
+      expect(find.text('已完结 · 全30集'), findsNothing);
+      expect(find.text('更新至第2集'), findsNothing);
+      expectSourceLabelsHaveNoProgress();
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   test('PlayEpisode persists pan file size and defaults older JSON to zero', () {
     const episode = PlayEpisode(
       name: 'Fixture_s1e1_1080p.mkv',

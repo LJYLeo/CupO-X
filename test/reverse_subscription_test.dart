@@ -106,18 +106,23 @@ void main() {
         await t.pump();
       }
       for (final id in ['2', '1']) {
-        manager.requests[id]!.complete(manager.hit(id));
+        manager.requests[id]!.complete(
+          manager.hit(id).copyWith(remarks: id == '2' ? '更新至02期' : '已完结'),
+        );
         await t.pump();
       }
       await t.pumpAndSettle();
       expect(find.textContaining('line2'), findsOneWidget);
       expect(find.textContaining('line1'), findsNothing);
+      expect(find.text('更新至第2期'), findsOneWidget);
+      expect(find.text('已完结'), findsNothing);
       final torrentioSource = key('detail_source_torrentio');
       await t.ensureVisible(torrentioSource);
       await t.pump();
       await t.tap(torrentioSource);
       await t.pumpAndSettle();
       expect(find.text('BT 播放'), findsOneWidget);
+      expect(find.text('更新至第2期'), findsNothing);
       expect(find.byKey(const ValueKey('detail_route_0')), findsNothing);
       expect(find.text('播放正片'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
