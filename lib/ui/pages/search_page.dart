@@ -103,9 +103,16 @@ class SearchPageState extends State<SearchPage> {
   final _directGroups = DirectGroups();
   List<VodItem> backupsFor(VodItem item) => _selectedSiteFilter.isEmpty
       ? _directGroups.alternatives(item) : const [];
-  String _badge(VodItem item) {
-    final count = backupsFor(item).length;
-    return count == 0 ? item.siteName : '${count + 1} 个片源';
+  ({String label, bool mixed}) _badge(VodItem item, SearchChunk chunk) {
+    final others = backupsFor(item);
+    final mixed = others.any((other) {
+      final source = _bySite[other.siteKey];
+      return source != null && source.isPanSite != chunk.isPanSite;
+    });
+    return (
+      label: others.isEmpty ? item.siteName : '${others.length + 1} 个片源',
+      mixed: mixed,
+    );
   }
 
   String get activeKeyword => _activeKeyword;
@@ -1229,13 +1236,15 @@ class SearchPageState extends State<SearchPage> {
                               !showSuggestions &&
                               !showHistory &&
                               _bySite.isEmpty;
+                          final badge = _badge(item, chunk);
                           return PosterCard(
                             focusNode: idx == 0 ? _firstResultFocusNode : null,
                             title: item.title,
                             posterUrl: item.posterUrl,
                             remarks: _resultRemark(item),
                             score: item.score,
-                            siteBadge: _badge(item),
+                            siteBadge: badge.label,
+                            hasMixedSources: badge.mixed,
                             playSources: item.playSources,
                             isPanSource: chunk.siteKey == CinemetaService.siteKey
                                 ? null
@@ -1623,13 +1632,15 @@ class SearchPageState extends State<SearchPage> {
                 delegate: SliverChildBuilderDelegate(
                   (_, idx) {
                     final (chunk, item) = filtered?[idx] ?? _resultAt(idx);
+                    final badge = _badge(item, chunk);
                     return PosterCard(
                       focusNode: idx == 0 ? _firstResultFocusNode : null,
                       title: item.title,
                       posterUrl: item.posterUrl,
                       remarks: _resultRemark(item),
                       score: item.score,
-                      siteBadge: _badge(item),
+                      siteBadge: badge.label,
+                      hasMixedSources: badge.mixed,
                       playSources: item.playSources,
                       isPanSource: chunk.siteKey == CinemetaService.siteKey
                           ? null

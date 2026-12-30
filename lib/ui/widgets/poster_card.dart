@@ -29,6 +29,7 @@ class PosterCard extends StatefulWidget {
     this.progress,
     this.playSources = const [],
     this.isPanSource,
+    this.hasMixedSources = false,
     this.onTap,
     this.onHighlight,
     this.onLongPress,
@@ -48,6 +49,7 @@ class PosterCard extends StatefulWidget {
   final double? progress;
   final List<PlaySource> playSources;
   final bool? isPanSource;
+  final bool hasMixedSources;
   final VoidCallback? onTap;
   final VoidCallback? onHighlight;
   final VoidCallback? onLongPress;
@@ -193,10 +195,12 @@ class _PosterCardState extends State<PosterCard> {
     final cleanRemark = TitleCleaner.cleanRemarks(widget.remarks);
     final parsedScore = TitleCleaner.extractScore(widget.score);
     final hasProgress = widget.progress != null && widget.progress! > 0;
-    final sourceBadge = PosterCard.resolveSourceBadge(
-      playSources: widget.playSources,
-      isPanSource: widget.isPanSource,
-    );
+    final sourceBadge = widget.hasMixedSources
+        ? (text: '网盘 · 直连', isPan: true)
+        : PosterCard.resolveSourceBadge(
+            playSources: widget.playSources,
+            isPanSource: widget.isPanSource,
+          );
 
     return Focus(
       focusNode: widget.focusNode,
@@ -350,16 +354,22 @@ class _PosterCardState extends State<PosterCard> {
                                 left: 7,
                                 right: 7,
                                 bottom: hasProgress ? 9 : 7,
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
+                                child: Wrap(
+                                  alignment: cleanRemark.isEmpty
+                                      ? WrapAlignment.end
+                                      : WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 4,
+                                  runSpacing: 3,
                                   children: [
                                     if (cleanRemark.isNotEmpty)
-                                      Flexible(
-                                        flex: 2,
+                                      Tooltip(
+                                        message: cleanRemark,
+                                        excludeFromSemantics: true,
+                                        waitDuration: const Duration(milliseconds: 600),
                                         child: Text(
                                           cleanRemark,
-                                          maxLines: 1,
+                                          maxLines: 3,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
                                             color: CupoColors.textPrimary,
@@ -373,45 +383,37 @@ class _PosterCardState extends State<PosterCard> {
                                             ],
                                           ),
                                         ),
-                                      )
-                                    else
-                                      const SizedBox.shrink(),
-                                    if (cleanRemark.isNotEmpty &&
-                                        sourceBadge != null)
-                                      const SizedBox(width: 4),
+                                      ),
                                     if (sourceBadge != null)
-                                      Flexible(
-                                        flex: 3,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 4.5,
-                                            vertical: 1.5,
-                                          ),
-                                          decoration: BoxDecoration(
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4.5,
+                                          vertical: 1.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: sourceBadge.isPan
+                                              ? const Color(0xDE1B1409)
+                                              : const Color(0xDE0B2019),
+                                          borderRadius:
+                                              BorderRadius.circular(5),
+                                          border: Border.all(
                                             color: sourceBadge.isPan
-                                                ? const Color(0xDE1B1409)
-                                                : const Color(0xDE0B2019),
-                                            borderRadius:
-                                                BorderRadius.circular(5),
-                                            border: Border.all(
-                                              color: sourceBadge.isPan
-                                                  ? CupoColors.gold
-                                                      .withValues(alpha: 0.78)
-                                                  : const Color(0xCC4ADE80),
-                                              width: 0.75,
-                                            ),
+                                                ? CupoColors.gold
+                                                    .withValues(alpha: 0.78)
+                                                : const Color(0xCC4ADE80),
+                                            width: 0.75,
                                           ),
-                                          child: Text(
-                                            sourceBadge.text,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: sourceBadge.isPan
-                                                  ? CupoColors.gold
-                                                  : const Color(0xFF6EE7B7),
-                                              fontSize: 9.0,
-                                              fontWeight: FontWeight.w700,
-                                            ),
+                                        ),
+                                        child: Text(
+                                          sourceBadge.text,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: sourceBadge.isPan
+                                                ? CupoColors.gold
+                                                : const Color(0xFF6EE7B7),
+                                            fontSize: 9.0,
+                                            fontWeight: FontWeight.w700,
                                           ),
                                         ),
                                       ),
