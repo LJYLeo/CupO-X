@@ -16,6 +16,8 @@ import '../../core/sources/source_manager.dart';
 import '../../core/sources/subscription_match.dart';
 import '../../core/utils/episode_hint.dart';
 import '../../core/utils/media_type.dart';
+import '../../core/utils/episode_version_grouper.dart';
+import '../../core/utils/season_matcher.dart';
 import '../../core/utils/title_cleaner.dart';
 import '../theme/cupo_theme.dart';
 import '../widgets/cinema_backdrop.dart';
@@ -58,6 +60,8 @@ class DetailPage extends StatefulWidget {
         return PanProvider.quark;
       case 'uc':
         return PanProvider.uc;
+      case 'cloud115':
+        return PanProvider.cloud115;
       case 'baidu':
         return PanProvider.baidu;
     }
@@ -75,6 +79,7 @@ class DetailPage extends StatefulWidget {
 
   static PanProvider? _nameProvider(String name) {
     final lower = name.toLowerCase();
+    if (lower.contains('115')) return PanProvider.cloud115;
     if (lower.contains('百度')) return PanProvider.baidu;
     if (lower.contains('夸克')) return PanProvider.quark;
     if (lower.contains('uc')) return PanProvider.uc;
@@ -119,6 +124,7 @@ class DetailPage extends StatefulWidget {
       PanProvider.quark => '[夸克]',
       PanProvider.uc => '[UC]',
       PanProvider.baidu => '[百度]',
+      PanProvider.cloud115 => '[115]',
     };
     final bodyMaxLen = (maxLen - prefix.length - 1).clamp(10, maxLen);
     final rawCandidate = ep.isExpandedPanFile
@@ -141,7 +147,7 @@ class DetailPage extends StatefulWidget {
     final fileName = ep.panFileName.trim();
     final isGenericName = name.isEmpty ||
         RegExp(
-          r'^(?:夸克|UC|百度)?(?:网盘)?\s*#?\d+$',
+          r'^(?:夸克|UC|百度|115)?\s*(?:网盘)?\s*#?\d+$',
           caseSensitive: false,
         ).hasMatch(name) ||
         name == provider.displayName;
@@ -167,7 +173,7 @@ class DetailPage extends StatefulWidget {
         .replaceAll(RegExp(r'[【\[](?:更多|关注|微信|资源|分享|首发|压制|字幕组)[^】\]]*[】\]]'), ' ')
         .replaceAll(
           RegExp(
-            r'(?:百度网盘|夸克网盘|UC\s*网盘|网盘资源|转存观看|复制链接|立即下载)',
+            r'(?:115\s*网盘|百度网盘|夸克网盘|UC\s*网盘|网盘资源|转存观看|复制链接|立即下载)',
             caseSensitive: false,
           ),
           ' ',
@@ -528,11 +534,16 @@ class _DetailPageState extends State<DetailPage> {
     _isFavorite = storage.isFavorite(_vod.siteKey, _vod.id);
     final history = _history;
     if (history != null && _routeVod.playSources.isNotEmpty) {
-      final resume = locateResume(_routeVod.playSources, history.routeIndex,
+      final resume = locateVodResume(_routeVod, history.routeIndex,
           history.episodeIndex, history.episodeName);
       _history = resume == null ? null : history.copyWith(
           routeIndex: resume.route, episodeIndex: resume.episode);
       _selectedRouteIndex = resume?.route ?? 0;
+      if (resume != null) {
+        final visible = _visibleVideos(_routeVod.playSources[resume.route]);
+        final index = visible.indexOf(resume.episode);
+        _selectedChunkIndex = index < 0 ? 0 : index ~/ _pageChunkSize;
+      }
     }
     if (_history == null && _routeVod.playSources.isNotEmpty) {
       final routes = _routeVod.playSources;
@@ -662,7 +673,9 @@ class _DetailPageState extends State<DetailPage> {
     final source = vod.playSources[routeIndex];
     setState(() => _readingDirectories = source);
     try {
-      final expanded = await widget.sourceManager.expandPanRoute(source);
+      final expanded = await widget.sourceManager.expandPanRoute(
+        source, targetSeason: SeasonMatcher.seasonOfTitle(vod.title),
+      );
       if (!mounted || _routeVod != vod) return;
       if (identical(expanded, source)) {
         if (!_showTorrentio && _selectedRouteIndex == routeIndex &&
@@ -674,7 +687,8 @@ class _DetailPageState extends State<DetailPage> {
         return;
       }
       final routes = [...vod.playSources];
-      routes[routeIndex] = expanded;
+      final groups = EpisodeVersionGrouper.groupSource(expanded);
+      routes.replaceRange(routeIndex, routeIndex + 1, groups);
       final updated = vod.copyWith(playSources: routes);
       setState(() {
         if (_subscription != null) {
@@ -682,13 +696,22 @@ class _DetailPageState extends State<DetailPage> {
         } else {
           _vod = updated;
         }
+        if (_selectedRouteIndex > routeIndex) {
+          _selectedRouteIndex += groups.length - 1;
+        }
+        _latencies = const {};
+        _speeds = const {};
+        _recommended = null;
         final history = _history;
-        if (history != null && history.routeIndex == routeIndex) {
-          final previous = source.episodes.elementAtOrNull(history.episodeIndex);
-          final index = previous == null
-              ? -1
-              : expanded.episodes.indexOf(previous);
-          _history = index < 0 ? null : history.copyWith(episodeIndex: index);
+        if (history != null) {
+          final resume = locateVodResume(updated, history.routeIndex,
+              history.episodeIndex, history.episodeName);
+          _history = resume == null ? null : history.copyWith(
+              routeIndex: resume.route, episodeIndex: resume.episode);
+          if (history.routeIndex == routeIndex && _selectedRouteIndex == routeIndex &&
+              resume != null) {
+            _selectedRouteIndex = resume.route;
+          }
         }
       });
     } finally {
@@ -767,6 +790,10 @@ class _DetailPageState extends State<DetailPage> {
       if (provider == PanProvider.uc && storage.ucCookie.trim().isEmpty) {
         return true;
       }
+      if (provider == PanProvider.cloud115 &&
+          storage.cloud115Cookie.trim().isEmpty) {
+        return true;
+      }
       if (provider == PanProvider.baidu &&
           storage.baiduCookie.trim().isEmpty) {
         return true;
@@ -803,15 +830,19 @@ class _DetailPageState extends State<DetailPage> {
     final summary = EpisodeRouteLabels(source).countLabel;
     final bound = !_routeNeedsCloudBinding(source);
     final bindTag = bound ? '已绑定' : '未绑·点此扫码';
+    final routeName =
+        source.name.trim().isNotEmpty ? source.name.trim() : pan.displayName;
     if (pan == PanProvider.baidu) {
-      return '百度网盘 ($summary) · $bindTag · 原画优先';
+      return '$routeName ($summary) · $bindTag · 原画优先';
     }
-    return '${pan.displayName} ($summary) · $bindTag';
+    return '$routeName ($summary) · $bindTag';
   }
 
   String _bindingPromptForRoute(PlaySource source) {
     final pan = _detectSourcePanProvider(source);
     return switch (pan) {
+      PanProvider.cloud115 =>
+        '请扫码登录或粘贴 Cookie 绑定 115 网盘。优先原画，转码需确认。',
       PanProvider.baidu =>
         '该线路为百度网盘资源（优先原画，转码需确认），扫码或粘贴 Cookie 绑定后可尝试播放。',
       PanProvider.quark =>
@@ -819,7 +850,7 @@ class _DetailPageState extends State<DetailPage> {
       PanProvider.uc =>
         '该线路为 UC 网盘原画资源，绑定 UC Cookie 后可尝试原画播放。',
       null =>
-        '该线路为网盘原画资源，绑定夸克 / UC / 百度账号后可尝试原画播放。',
+        '该线路为网盘原画资源，绑定夸克 / UC / 百度 / 115 账号后可尝试原画播放。',
     };
   }
 

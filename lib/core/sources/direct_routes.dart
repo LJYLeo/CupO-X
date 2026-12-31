@@ -1,5 +1,6 @@
 import '../models/vod_item.dart';
 import '../utils/media_type.dart';
+import '../utils/episode_version_grouper.dart';
 import '../utils/poster_url_sanitizer.dart';
 import '../utils/title_cleaner.dart';
 
@@ -121,6 +122,23 @@ int? correspondingEpisode(PlaySource current, int index, PlaySource target) {
     return 0;
   }
   return null;
+}
+
+/// Expanded shares can move between quality groups. Never resume a missing
+/// episode by index alone after a regroup.
+({int route, int episode})? locateVodResume(
+  VodItem item, int route, int episode, String name,
+) {
+  final result = locateResume(item.playSources, route, episode, name);
+  if (result != null || name.isEmpty) return result;
+  final match = EpisodeVersionGrouper.locateEpisode(
+    item, name, preferredRouteIndex: route,
+  );
+  if (match == null ||
+      !item.playSources[match.routeIndex].episodes[match.episodeIndex].isExpandedPanFile) {
+    return null;
+  }
+  return (route: match.routeIndex, episode: match.episodeIndex);
 }
 
 /// A search-only backup may be absent when reopening history from Home.

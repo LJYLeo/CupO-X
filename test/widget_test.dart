@@ -531,8 +531,11 @@ void main() {
     expect(find.text('影院设置'), findsOneWidget);
     expect(find.text('TV / 快捷操作'), findsOneWidget);
     expect(find.text('站源与订阅'), findsOneWidget);
-    expect(find.text('网盘绑定 (夸克 / UC / 百度)'), findsOneWidget);
-    expect(find.text('CupO-X v1.0.38 · 跨平台原生 4K 影院'), findsOneWidget);
+    expect(find.text('网盘绑定 (夸克 / UC / 百度 / 115)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings_cloud115_card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings_cloud115_qr_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings_cloud115_paste_btn')), findsOneWidget);
+    expect(find.text('CupO-X v1.0.40 · 跨平台原生 4K 影院'), findsOneWidget);
     final diagnostics = find.text('崩溃诊断日志');
     await tester.ensureVisible(diagnostics);
     await tester.tap(diagnostics);
@@ -1852,7 +1855,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 120));
 
     expect(find.byKey(const ValueKey('settings_baidu_card')), findsOneWidget);
-    expect(find.textContaining('普通免费用户 · 自动 1080P 免限速'), findsOneWidget);
+    expect(find.textContaining('普通免费用户 · 原画优先，转码需确认'), findsOneWidget);
 
     // Tap paste cookie button -> enter SVIP Cookie -> verify SVIP status updates!
     await tester.ensureVisible(
@@ -1995,7 +1998,7 @@ void main() {
 
     // DetailPage sorts bound Baidu route FIRST (detail_route_0), Direct SECOND, Unbound Quark THIRD.
     expect(
-      find.text('百度网盘 (2 个目录) · 已绑定 · 自动: SVIP原画/普通1080P'),
+      find.text('百度网盘 (2 个目录) · 已绑定 · 原画优先'),
       findsOneWidget,
     );
     expect(find.text('非凡m3u8 (1) · 直连'), findsOneWidget);

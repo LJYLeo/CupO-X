@@ -716,8 +716,8 @@ class _CupoShellState extends State<CupoShell> with WidgetsBindingObserver {
 
       final history = widget.sourceManager.storage
           .findWatchHistory(target.siteKey, target.id);
-      final resume = history == null ? null : locateResume(
-          target.playSources, history.routeIndex, history.episodeIndex, history.episodeName);
+      final resume = history == null ? null : locateVodResume(
+          target, history.routeIndex, history.episodeIndex, history.episodeName);
       if (history != null && resume == null) {
         await _openDetail(target);
         return;

@@ -37,6 +37,7 @@ class PlayEpisode {
     this.panFileName = '',
     this.panFileSizeBytes = 0,
     this.panStoken = '',
+    this.panPath = '',
     this.siteKey = '',
     this.playFlag = '',
     this.panSubtitles = const [],
@@ -65,6 +66,11 @@ class PlayEpisode {
   /// Share page `stoken` bound to [panFileToken] during share expansion.
   final String panStoken;
 
+  /// Share-relative path of the expanded file (parent directories + file
+  /// name). Used to read season markers from directory names; empty for
+  /// unexpanded share links.
+  final String panPath;
+
   /// Optional originating site key (used by CatVod JS spiders to invoke `play()`).
   final String siteKey;
 
@@ -91,6 +97,7 @@ class PlayEpisode {
     String? panFileName,
     int? panFileSizeBytes,
     String? panStoken,
+    String? panPath,
     String? siteKey,
     String? playFlag,
     List<PanSubtitleRef>? panSubtitles,
@@ -106,6 +113,7 @@ class PlayEpisode {
       panFileName: panFileName ?? this.panFileName,
       panFileSizeBytes: panFileSizeBytes ?? this.panFileSizeBytes,
       panStoken: panStoken ?? this.panStoken,
+      panPath: panPath ?? this.panPath,
       siteKey: siteKey ?? this.siteKey,
       playFlag: playFlag ?? this.playFlag,
       panSubtitles: panSubtitles ?? this.panSubtitles,
@@ -123,6 +131,7 @@ class PlayEpisode {
         'panFileName': panFileName,
         if (panFileSizeBytes > 0) 'panFileSizeBytes': panFileSizeBytes,
         'panStoken': panStoken,
+        if (panPath.isNotEmpty) 'panPath': panPath,
         if (siteKey.isNotEmpty) 'siteKey': siteKey,
         if (playFlag.isNotEmpty) 'playFlag': playFlag,
         if (quarkAlternatives.isNotEmpty)
@@ -141,6 +150,7 @@ class PlayEpisode {
       panFileName: (json['panFileName'] ?? '').toString(),
       panFileSizeBytes: int.tryParse((json['panFileSizeBytes'] ?? '').toString()) ?? 0,
       panStoken: (json['panStoken'] ?? '').toString(),
+      panPath: (json['panPath'] ?? '').toString(),
       siteKey: (json['siteKey'] ?? '').toString(),
       playFlag: (json['playFlag'] ?? '').toString(),
       quarkAlternatives: [

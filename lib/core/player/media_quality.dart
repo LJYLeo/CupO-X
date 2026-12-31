@@ -6,12 +6,14 @@
 final class MediaQuality {
   const MediaQuality._({
     required this.height,
+    required this.format,
     required this.rank,
     required this.label,
   });
 
   /// The best recognized vertical resolution, or `0` when it is unknown.
   final int height;
+  final String? format;
 
   /// A sortable score: resolution is compared first, then release format.
   final int rank;
@@ -40,6 +42,7 @@ final class MediaQuality {
 
     return MediaQuality._(
       height: height,
+      format: format.label,
       rank: height * 10 + format.rank,
       label: tags.toSet().join(' '),
     );

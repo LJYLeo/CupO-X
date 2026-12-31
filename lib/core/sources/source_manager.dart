@@ -16,8 +16,10 @@ import '../storage/storage_service.dart';
 import '../sync/lan_history_sync.dart';
 import '../update/update_service.dart';
 import '../utils/crash_blackbox.dart';
+import '../utils/episode_version_grouper.dart';
 import '../utils/http_client.dart';
 import '../utils/poster_url_sanitizer.dart';
+import '../utils/season_matcher.dart';
 import '../utils/title_cleaner.dart';
 import '../utils/media_type.dart';
 import 'catpaw_bundle_host.dart';
@@ -216,12 +218,13 @@ class SourceManager extends ChangeNotifier {
   String get homeError => _homeError;
   bool get isInitialized => _initialized;
 
-  /// Returns true once the user has bound Quark, UC, or Baidu cloud drive Cookie.
+  /// Returns true once the user has bound Quark, UC, Baidu, or 115 cloud drive Cookie.
   bool get hasCloudDriveBound =>
       storage.isInitialized &&
       (storage.quarkCookie.trim().isNotEmpty ||
           storage.ucCookie.trim().isNotEmpty ||
-          storage.baiduCookie.trim().isNotEmpty);
+          storage.baiduCookie.trim().isNotEmpty ||
+          storage.cloud115Cookie.trim().isNotEmpty);
 
   /// Returns `true` when [siteKey] corresponds to a cloud-drive pan site,
   /// `false` for a direct CMS/HTTP streaming site, or `null` when unknown /
@@ -1045,13 +1048,18 @@ class SourceManager extends ChangeNotifier {
       return detailed;
     }
 
+    final season = SeasonMatcher.seasonOfTitle(detailed.title) ??
+        SeasonMatcher.seasonOfTitle(item.title);
     return detailed.copyWith(playSources: [
-      for (final source in detailed.playSources) await expandPanRoute(source),
+      for (final source in detailed.playSources)
+        ...EpisodeVersionGrouper.groupSource(
+          await expandPanRoute(source, targetSeason: season),
+        ),
     ]);
   }
 
   /// Reads unresolved directories and retains failed links for a later retry.
-  Future<PlaySource> expandPanRoute(PlaySource source) async {
+  Future<PlaySource> expandPanRoute(PlaySource source, {int? targetSeason}) async {
     final episodes = <PlayEpisode>[];
     var expanded = false;
     for (final ep in source.episodes) {
@@ -1069,8 +1077,12 @@ class SourceManager extends ChangeNotifier {
       }
       episodes.add(ep);
     }
-    final unique = _mergeQuarkFiles(episodes);
-    if (!expanded && unique.length == episodes.length) return source;
+    final filtered = PanResolver.filterEpisodesBySeason(episodes, targetSeason);
+    final unique = _mergeQuarkFiles(filtered);
+    if (!expanded && unique.length == episodes.length &&
+        filtered.indexed.every((pair) => identical(pair.$2, episodes[pair.$1]))) {
+      return source;
+    }
     return source.copyWith(episodes: unique);
   }
 
@@ -1119,6 +1131,10 @@ class SourceManager extends ChangeNotifier {
     'quark.cn',
     'uc.cn',
     'ucweb.com',
+    '115.com',
+    '115cdn.com',
+    '115cdn.net',
+    'anxia.com',
     'baidupcs.com',
     'pcs.baidu.com',
     'pan.baidu.com',
