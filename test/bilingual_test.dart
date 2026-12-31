@@ -2,6 +2,23 @@ import 'package:cupo_x/core/player/subtitle_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('foreign originals default to bilingual across videos', () {
+    bool prefer(String lang, {String? title, String saved = 'zh-Hans'}) =>
+        SubtitleSupport.preferBilingualForAudio(
+          language: lang, title: title, savedPreference: saved,
+        );
+    for (final lang in ['eng', 'ja', 'kor', 'fr', 'deu']) {
+      expect(prefer(lang), isTrue);
+    }
+    for (final lang in ['zh', 'zho', 'chi', 'cmn', 'yue']) {
+      expect(prefer(lang, saved: ''), isFalse);
+    }
+    expect(prefer('und', title: 'English'), isTrue);
+    expect(prefer('und'), isFalse);
+    expect(prefer('und', saved: ''), isTrue);
+    expect(prefer('zh', saved: 'bilingual'), isTrue);
+  });
+
   const en = SubtitleTrackDescriptor(id: '2', language: 'eng');
   const zh = SubtitleTrackDescriptor(id: '8', language: 'chi', title: '简体中文');
   test('prefer full English and simplified Chinese over alternate tracks', () {

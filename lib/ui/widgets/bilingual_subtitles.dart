@@ -44,7 +44,7 @@ class BilingualCaption extends StatelessWidget {
           final size =
               (math.min(bounds.maxWidth / 46, h / 24)).clamp(15.0, 38.0) *
               scale *
-              .8;
+              .74;
           final bottom = math.min(
             h * .42,
             math.max(margin, controls ? 116.0 : h * .065),

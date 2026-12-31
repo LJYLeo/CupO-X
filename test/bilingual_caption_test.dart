@@ -40,7 +40,7 @@ void main() {
       );
       expect(
         tester.widget<Text>(en).style!.fontSize,
-        closeTo(800 / 46 * .8, .01),
+        closeTo(800 / 46 * .74, .01),
       );
       expect(tester.widget<Text>(zh).style!.color, const Color(0xFFFFD477));
       await show(true);

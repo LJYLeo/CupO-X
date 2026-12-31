@@ -766,7 +766,7 @@ class _PlayerPageState extends State<PlayerPage> {
       visible: _subtitleRenderMode == SubtitleRenderMode.flutterOverlay && !_showConverted && !_showBilingual,
       style: TextStyle(
         color: Colors.white,
-        fontSize: 24 * _subtitleScale,
+        fontSize: 22 * _subtitleScale,
         fontWeight: FontWeight.w600,
         shadows: const [
           Shadow(color: Colors.black, blurRadius: 8),
@@ -1012,8 +1012,15 @@ class _PlayerPageState extends State<PlayerPage> {
     }
 
     final preferredKey = _userPreferredSubtitleKey;
+    // Use the first real audio track as a proxy for the original language.
+    // Switching to a dub should not change subtitles while watching.
+    final original = _audioTracks.firstOrNull;
     if (preferredKey == null && !widget.isLiveMode &&
-        (_preferredSubtitleLang.isEmpty || _preferredSubtitleLang == 'bilingual') &&
+        SubtitleSupport.preferBilingualForAudio(
+          language: original?.language,
+          title: original?.title,
+          savedPreference: _preferredSubtitleLang,
+        ) &&
         _player?.platform is NativePlayer) {
       final descriptors = realTracks.map(_describeSubtitleTrack).toList();
       final ready = SubtitleSupport.preferredBilingual(descriptors.where((d) =>
@@ -3760,12 +3767,12 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _scheduleOsdAutoHide() {
     _osdTimer?.cancel();
-    final delay = _osdChildFocused
+    final delay = _osdChildFocused && !_isDesktop
         ? const Duration(seconds: 6)
-        : const Duration(milliseconds: 3500);
+        : const Duration(seconds: 3);
     _osdTimer = Timer(delay, () {
       if (!mounted) return;
-      if (_isPlaying && !_isDraggingSlider && _errorMessage.isEmpty) {
+      if (!_isDraggingSlider && !_isModalSheetOpen && !_isLiveDrawerOpen && _errorMessage.isEmpty) {
         setState(() => _showOsd = false);
         if (_keyboardFocusNode.canRequestFocus && !_isLiveDrawerOpen) {
           _keyboardFocusNode.requestFocus();
@@ -3879,6 +3886,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _restoreFocusAfterModalClosed() {
     if (!mounted) return;
+    if (_showOsd) _scheduleOsdAutoHide();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _isModalSheetOpen || _isLiveDrawerOpen) return;
       if (_errorMessage.isNotEmpty) {

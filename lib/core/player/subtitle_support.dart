@@ -98,6 +98,19 @@ abstract final class SubtitleSupport {
       !isBitmapSubtitle(codec: t.codec, decoder: t.decoder, isImage: t.isImage,
           title: t.title, sourceUrl: t.sourceUrl);
 
+  /// An explicit track selection for this video is handled by the caller.
+  static bool preferBilingualForAudio({
+    String? language,
+    String? title,
+    required String savedPreference,
+  }) {
+    if (savedPreference == 'bilingual') return true;
+    var tag = canonicalLanguageTag(language: language);
+    if (tag.isEmpty) tag = canonicalLanguageTag(title: title);
+    if (tag.isEmpty) return savedPreference.isEmpty;
+    return !tag.startsWith('zh') && tag != 'yue' && tag != 'cmn';
+  }
+
   /// Whether a track is explicitly labelled as Chinese and English bilingual.
   /// Single-language labels such as `eng`, `chs`, or `English` do not match.
   static bool isBilingualTrack(SubtitleTrackDescriptor t) =>
