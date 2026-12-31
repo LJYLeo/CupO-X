@@ -30,4 +30,97 @@ void main() {
       SubtitleTrackDescriptor(id: '8', title: '中文'),
     ]), (english: '7', chinese: '8'));
   });
+
+  test('recognize common Chinese and English bilingual markers', () {
+    for (final title in const [
+      'Movie.Chs&Eng.srt',
+      'Movie.CHT + ENG.srt',
+      '简英',
+      '繁体中文 英文',
+      '中文/英语',
+      'English and Chinese',
+      '双语',
+      '雙語',
+      'Bilingual',
+    ]) {
+      expect(
+        SubtitleSupport.isBilingualTrack(SubtitleTrackDescriptor(title: title)),
+        isTrue,
+        reason: title,
+      );
+    }
+  });
+
+  test('do not treat single language labels or substrings as bilingual', () {
+    for (final title in const [
+      'English',
+      'eng',
+      'chs',
+      'Chinese',
+      'Engagement',
+      'CHS-ENGAGEMENT',
+      'Chinese and Japanese',
+    ]) {
+      expect(
+        SubtitleSupport.isBilingualTrack(SubtitleTrackDescriptor(title: title)),
+        isFalse,
+        reason: title,
+      );
+    }
+  });
+
+  test(
+    'prefer an explicitly bilingual track and omit it from language pairs',
+    () {
+      const bilingual = SubtitleTrackDescriptor(
+        id: '11',
+        title: 'Movie.Chs&Eng.srt',
+      );
+      expect(
+        SubtitleSupport.preferredBilingual(const [en, bilingual, zh]),
+        '11',
+      );
+      expect(SubtitleSupport.bilingualPair(const [en, bilingual, zh]), (
+        english: '2',
+        chinese: '8',
+      ));
+      expect(SubtitleSupport.preferredBilingual(const [en, zh]), isNull);
+    },
+  );
+
+  test(
+    'rank matched bilingual sidecars first but keep episode mismatch rejection',
+    () {
+      final matched = SubtitleSupport.matchSiblingSubtitles(
+        videoFileName: 'Series.S01E01.mkv',
+        videoParentDir: '/Series',
+        totalVideoCountInDir: 2,
+        totalVideoCountInShare: 2,
+        subtitles: const [
+          ShareSubtitleCandidate(
+            fileName: 'Series.S01E01.eng.srt',
+            parentDir: '/Series',
+          ),
+          ShareSubtitleCandidate(
+            fileName: 'Series.S01E01.zh-Hans.srt',
+            parentDir: '/Series',
+          ),
+          ShareSubtitleCandidate(
+            fileName: 'Series.S01E01.Bilingual.srt',
+            parentDir: '/Series',
+          ),
+          ShareSubtitleCandidate(
+            fileName: 'Series.S01E02.Chs&Eng.srt',
+            parentDir: '/Series',
+          ),
+        ],
+      );
+
+      expect(matched.map((candidate) => candidate.fileName), [
+        'Series.S01E01.Bilingual.srt',
+        'Series.S01E01.zh-Hans.srt',
+        'Series.S01E01.eng.srt',
+      ]);
+    },
+  );
 }

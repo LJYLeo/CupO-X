@@ -98,6 +98,27 @@ abstract final class SubtitleSupport {
       !isBitmapSubtitle(codec: t.codec, decoder: t.decoder, isImage: t.isImage,
           title: t.title, sourceUrl: t.sourceUrl);
 
+  /// Whether a track is explicitly labelled as Chinese and English bilingual.
+  /// Single-language labels such as `eng`, `chs`, or `English` do not match.
+  static bool isBilingualTrack(SubtitleTrackDescriptor t) =>
+      _bilingualRegex.hasMatch('${t.language} ${t.title} ${t.sourceUrl}');
+
+  /// Returns the ID of the best explicitly bilingual track, if one is present.
+  static String? preferredBilingual(Iterable<SubtitleTrackDescriptor> tracks) {
+    String? bestId;
+    var bestScore = -100000;
+    for (final track in tracks) {
+      final id = track.id.trim();
+      if (id.isEmpty || !isBilingualTrack(track)) continue;
+      final score = _scoreTrack(track, supportsPgsDecoder: true);
+      if (score > bestScore) {
+        bestId = track.id;
+        bestScore = score;
+      }
+    }
+    return bestId;
+  }
+
   /// Pair full dialogue tracks by mpv ID, never by their menu position.
   static ({String english, String chinese})? bilingualPair(
     Iterable<SubtitleTrackDescriptor> tracks,
@@ -105,7 +126,8 @@ abstract final class SubtitleSupport {
     String? en, zh;
     var enScore = -100, zhScore = -100;
     for (final t in tracks) {
-      if ((int.tryParse(t.id) ?? 0) <= 0 ||
+      if (isBilingualTrack(t) ||
+          (int.tryParse(t.id) ?? 0) <= 0 ||
           isBitmapSubtitle(codec: t.codec, decoder: t.decoder,
               isImage: t.isImage, title: t.title, sourceUrl: t.sourceUrl)) {
         continue;
@@ -182,7 +204,20 @@ abstract final class SubtitleSupport {
   );
 
   static final RegExp _bilingualRegex = RegExp(
-    r'(?:双语|雙語|中英|简英|繁英|简双|繁双|(?<![a-z])bilingual(?![a-z]))',
+    r'(?:双语|雙語|中英|简英|繁英|简双|繁双|'
+    r'(?<![a-z])bilingual(?![a-z])|'
+    r'(?<![a-z0-9])(?:chs|cht|zh[-_.]?(?:hans|hant|cn|tw)|chinese)'
+    r'(?:\s*(?:[&+/_-]|\band\b)\s*|\s+)'
+    r'(?:eng(?:lish)?|en)(?![a-z0-9])|'
+    r'(?<![a-z0-9])(?:eng(?:lish)?|en)'
+    r'(?:\s*(?:[&+/_-]|\band\b)\s*|\s+)'
+    r'(?:chs|cht|zh[-_.]?(?:hans|hant|cn|tw)|chinese)(?![a-z0-9])|'
+    r'(?:简体中文|简体|简中|繁体中文|繁体|繁中|中文)'
+    r'(?:\s*(?:[&+／/]|和|与|及)\s*|\s+)'
+    r'(?:英文|英语|英語)|'
+    r'(?:英文|英语|英語)'
+    r'(?:\s*(?:[&+／/]|和|与|及)\s*|\s+)'
+    r'(?:简体中文|简体|简中|繁体中文|繁体|繁中|中文))',
     caseSensitive: false,
   );
 
@@ -768,6 +803,7 @@ abstract final class SubtitleSupport {
         sourceUrl: sub.fileName,
       );
       var rank = _scoreTrack(desc, supportsPgsDecoder: true);
+      if (isBilingualTrack(desc)) rank += 1000;
       if (exactOrPrefixStemMatch) rank += 80;
       if (episodeMatch) rank += 60;
       if (isSameDir) rank += 20;

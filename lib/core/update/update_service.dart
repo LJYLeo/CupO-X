@@ -11,7 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 /// Current compiled app version metadata (kept in sync with `pubspec.yaml`).
 const String kAppVersion = '1.0.40';
-const int kAppBuildNumber = 43;
+const int kAppBuildNumber = 44;
 
 /// Public community GitHub acceleration mirror or direct origin node.
 class UpdateMirrorNode {
