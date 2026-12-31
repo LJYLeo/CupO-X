@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 
+import 'media_quality.dart';
+
 const defaultTorrentioManifest = 'https://torrentio.strem.fun/manifest.json';
 
 class TorrentioService {
@@ -39,43 +41,28 @@ class TorrentioService {
     );
     if (sources.length < 2) return sources;
     final hasTrackers = [for (final s in sources) s.magnet.contains('&tr=')];
-    final ranked = sources.toList();
-    final positionsByResolution = <int, List<int>>{};
-    for (var index = 0; index < sources.length; index++) {
-      final resolution = sources[index].resolution;
-      if (resolution == null) continue;
-      positionsByResolution.putIfAbsent(resolution, () => []).add(index);
-    }
+    final ranks = [for (final s in sources) s.quality.rank];
+    final candidates = sources.asMap().keys.toList()
+      ..sort((left, right) {
+        final quality = ranks[right].compareTo(ranks[left]);
+        if (quality != 0) return quality;
+        if (ranks[left] == 0) return left.compareTo(right);
+        if (hasTrackers[left] != hasTrackers[right]) {
+          return hasTrackers[left] ? -1 : 1;
+        }
 
-    for (final positions in positionsByResolution.values) {
-      if (positions.length < 2) continue;
+        final leftSeeders = sources[left].seeders;
+        final rightSeeders = sources[right].seeders;
+        if (leftSeeders != null && rightSeeders == null) return -1;
+        if (leftSeeders == null && rightSeeders != null) return 1;
+        if (leftSeeders != null && rightSeeders != null) {
+          final seederCompare = rightSeeders.compareTo(leftSeeders);
+          if (seederCompare != 0) return seederCompare;
+        }
+        return left.compareTo(right);
+      });
 
-      final candidates = positions.toList()
-        ..sort((left, right) {
-          if (hasTrackers[left] != hasTrackers[right]) {
-            return hasTrackers[left] ? -1 : 1;
-          }
-
-          final leftSeeders = sources[left].seeders;
-          final rightSeeders = sources[right].seeders;
-          if (leftSeeders != null && rightSeeders == null) return -1;
-          if (leftSeeders == null && rightSeeders != null) return 1;
-          if (leftSeeders != null && rightSeeders != null) {
-            final seederCompare = rightSeeders.compareTo(leftSeeders);
-            if (seederCompare != 0) return seederCompare;
-          }
-          return left.compareTo(right);
-        });
-
-      final sourcesInRankOrder = [
-        for (final index in candidates) sources[index],
-      ];
-      for (var index = 0; index < positions.length; index++) {
-        ranked[positions[index]] = sourcesInRankOrder[index];
-      }
-    }
-
-    return List.unmodifiable(ranked);
+    return List.unmodifiable([for (final index in candidates) sources[index]]);
   }
 }
 
@@ -124,6 +111,17 @@ class TorrentSource {
   });
 
   final int? resolution;
+  static final _qualities = Expando<MediaQuality>();
+  MediaQuality get quality => _qualities[this] ??= _parseQuality();
+
+  MediaQuality _parseQuality() {
+    final file = MediaQuality.parse(fileName ?? '');
+    if (file.height > 0) return file;
+    return MediaQuality.parse(
+      "${resolution == null ? '' : '${resolution}p'} $label ${fileName ?? ''}",
+    );
+  }
+
   final int? seeders;
   final bool publicDiscovery;
   String get playbackMagnet {

@@ -354,6 +354,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
   Future<void> _selectEpisode(
     CinemetaEpisode? episode, {
     bool chooseSource = false,
+    int minimumRank = 0,
   }) async {
     final title = _title;
     if (!_canPlay || title == null || (title.series && episode == null)) return;
@@ -380,7 +381,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
         sources.isEmpty) {
       return;
     }
-    final index = chooseSource
+    final index = chooseSource || sources.first.quality.rank < minimumRank
         ? await _chooseSource(context, sources, current: _playingSource)
         : 0;
     if (!mounted || _title != title || _episode != episode || index == null) {
@@ -556,7 +557,7 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
       if (mounted && _task == task) {
         setState(() => _task = null);
         if (nextIndex != null) {
-          unawaited(_selectEpisode(episodes[nextIndex]));
+          unawaited(_selectEpisode(episodes[nextIndex], minimumRank: source.quality.rank));
         } else if (nextSource != null) {
           unawaited(_play(sources[nextSource], resumeMs: resumeMs));
         }
@@ -600,49 +601,80 @@ class _TorrentioSourcesState extends State<TorrentioSources> {
     BuildContext context,
     List<TorrentSource> sources, {
     TorrentSource? current,
-  }) => showDialog<int>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text('$_episodeLabel · 片源'),
-      content: SizedBox(
-        width: 520,
-        height: (sources.length * 72.0).clamp(
-          0.0,
-          MediaQuery.sizeOf(context).height * 0.42,
-        ),
-        child: ListView.builder(
-          itemCount: sources.length,
-          itemBuilder: (_, index) {
-            final source = sources[index];
-            final fileName = source.fileName;
-            return ListTile(
-              autofocus: current == source || (current == null && index == 0),
-              leading: Icon(
-                current == source
-                    ? Icons.play_circle_filled
-                    : Icons.play_circle_outline,
+  }) {
+    final all = sources.asMap().keys.toList();
+    final uhd = all.where((i) => sources[i].quality.height >= 2160).toList();
+    var only4K = false;
+    return showDialog<int>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          final visible = only4K ? uhd : all;
+          return AlertDialog(
+            title: Wrap(
+              spacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('$_episodeLabel · 片源'),
+                if (uhd.isNotEmpty)
+                  TextButton(
+                    onPressed: () => update(() => only4K = !only4K),
+                    child: Text(only4K ? '显示全部' : '仅 4K 及以上 (${uhd.length})'),
+                  ),
+              ],
+            ),
+            content: SizedBox(
+              width: 520,
+              height: (sources.length * 72.0).clamp(
+                0.0,
+                MediaQuery.sizeOf(context).height * 0.42,
               ),
-              title: Text(source.label),
-              subtitle: index == 0 || fileName != null
-                  ? Text([
-                      if (index == 0) '默认片源',
-                      ?fileName,
-                    ].join('\n'))
-                  : null,
-              selected: current == source,
-              onTap: () => Navigator.of(context).pop(index),
-            );
-          },
-        ),
+              child: ListView.builder(
+                key: ValueKey(only4K),
+                itemCount: visible.length,
+                itemBuilder: (_, position) {
+                  final index = visible[position];
+                  final source = sources[index];
+                  final fileName = source.fileName;
+                  return ListTile(
+                    autofocus:
+                        current == source || (current == null && index == 0),
+                    leading: Icon(
+                      current == source
+                          ? Icons.play_circle_filled
+                          : Icons.play_circle_outline,
+                    ),
+                    title: Text(source.label),
+                    subtitle:
+                        index == 0 ||
+                            fileName != null ||
+                            source.quality.label.isNotEmpty
+                        ? Text(
+                            [
+                              if (index == 0) '默认片源',
+                              if (source.quality.label.isNotEmpty)
+                                '标注 ${source.quality.label}',
+                              ?fileName,
+                            ].join('\n'),
+                          )
+                        : null,
+                    selected: current == source,
+                    onTap: () => Navigator.of(context).pop(index),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
+              ),
+            ],
+          );
+        },
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-      ],
-    ),
-  );
+    );
+  }
 
   @override
   Widget build(BuildContext context) {

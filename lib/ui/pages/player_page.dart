@@ -11,6 +11,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/sources/direct_routes.dart';
+import '../../core/player/quality_policy.dart';
+import '../../core/player/media_quality.dart';
 import '../../core/cast/dlna_cast_service.dart';
 import '../../core/cast/ios_native_cast_bridge.dart';
 import '../../core/cloud/local_stream_proxy.dart';
@@ -335,7 +337,6 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _isProxyAccelerated = false;
   bool _hasReceivedValidPlayback = false;
   bool _retriedDirectWithoutProxy = false;
-  int _autoFallbackStep = 0;
   final DirectLinkRefreshGuard _directLinkRefreshGuard = DirectLinkRefreshGuard();
   final VodRouteFailoverState _vodRouteFailover = VodRouteFailoverState();
   bool _isRefreshingDirectLink = false;
@@ -381,7 +382,7 @@ class _PlayerPageState extends State<PlayerPage> {
   int _proxyBufferedBytes = 0;
   final AccountThrottleAutoSwitchGuard _throttleGuard =
       AccountThrottleAutoSwitchGuard();
-  bool _hasAutoSwitchedThrottledStream = false;
+  bool _throttleWarningShown = false;
   double _volume = 100.0;
   double _lastNonZeroVolume = 100.0;
   double _speed = 1.0;
@@ -655,25 +656,20 @@ class _PlayerPageState extends State<PlayerPage> {
       _publishBufferStatus();
     }
 
-    // Account-level UID global bucket hard-throttle guard:
-    // Uses a 12s sliding cumulative window (triggering at >= 6s cumulative
-    // throttling, including `speed == 0` full stalls) so intermittent
-    // buffer -> play 1s -> buffer loops still smoothly auto-switch to the
-    // highest available cloud-transcoded rate-limit-free variant.
-    _checkAccountThrottleAutoSwitch(
+    _checkAccountThrottle(
       speedBps: nextSpeed,
       activeWorkers: nextActive,
     );
   }
 
-  void _checkAccountThrottleAutoSwitch({
+  void _checkAccountThrottle({
     required double speedBps,
     required int activeWorkers,
   }) {
     if (widget.isLiveMode ||
         _isResolving ||
         !_isProxyAccelerated ||
-        _hasAutoSwitchedThrottledStream ||
+        _throttleWarningShown ||
         _variants.length <= 1) {
       _throttleGuard.reset();
       return;
@@ -708,26 +704,9 @@ class _PlayerPageState extends State<PlayerPage> {
     );
     if (!triggered) return;
 
-    final fallbackIdx =
-        AccountThrottleAutoSwitchGuard.findTranscodedFallbackIndex(
-      _variants,
-      currentIndex: _selectedVariantIndex,
-    );
-    if (fallbackIdx == null) {
-      _throttleGuard.reset();
-      return;
-    }
-    _hasAutoSwitchedThrottledStream = true;
+    _throttleWarningShown = true;
     _throttleGuard.reset();
-    final target = _variants[fallbackIdx];
-    _showHudHint('检测到账号原画限速，已自动切换至免限速 ${target.label}');
-    unawaited(
-      _openVariantAt(
-        fallbackIdx,
-        preservePosition: true,
-        isAutoFallback: true,
-      ),
-    );
+    _showHudHint('原画可能受限速，已保留当前画质。可手动切换线路');
   }
 
   Future<void> _releaseActiveProxy({bool notify = true}) async {
@@ -1149,6 +1128,14 @@ class _PlayerPageState extends State<PlayerPage> {
         _isResolving ||
         _isDraggingSlider ||
         _errorMessage.isNotEmpty) {
+      return;
+    }
+    final source = _currentSource!;
+    final current = episodeQuality(source, _episodeIndex);
+    final next = episodeQuality(source, _episodeIndex + 1);
+    if (current.rank > next.rank) {
+      _wakeOsd();
+      _showHudHint('下一集画质较低或未知，已暂停连播。请选择下一集或换源');
       return;
     }
     if (!_isModalSheetOpen) _keyboardFocusNode.requestFocus();
@@ -1981,8 +1968,7 @@ class _PlayerPageState extends State<PlayerPage> {
   /// - VOD mode:
   ///   1. If currently routed through [LocalStreamProxy], silently retry the same
   ///      variant directly (`upstreamUrl` + `upstreamHeaders`) once.
-  ///   2. If direct playback also fails and a fallback quality variant exists
-  ///      (e.g. `4K 流畅` / `2K` / `超清` HLS), switch automatically with a light HUD hint.
+  ///   2. Only retry a matching episode at the same known quality tier.
   bool _tryAutoFallbackOnError(String err, {bool fromOpenCatch = false}) {
     if (!fromOpenCatch &&
         MpvErrorClassifier.isNonFatalHardwareDecodeNoise(err)) {
@@ -2015,44 +2001,6 @@ class _PlayerPageState extends State<PlayerPage> {
     if (_isResolving) return true;
     if (_variants.isEmpty) return false;
     final refreshPosition = _position.inMilliseconds;
-    // On 429 or a startup 403 try the transcoded stream first. A mid-stream
-    // 403 may just need a fresh URL at the current quality.
-    final preferRefresh = refreshPosition > 2000 &&
-        _directLinkRefreshGuard.attempts == 0 &&
-        _isResolvableVodEpisode(_currentEpisode) &&
-        DirectLinkRefreshGuard.isAuthOrExpiryError(err);
-    final currentVariant =
-        (_selectedVariantIndex >= 0 && _selectedVariantIndex < _variants.length)
-            ? _variants[_selectedVariantIndex]
-            : null;
-    if (AccountThrottleAutoSwitchGuard.isRateLimitError(err) &&
-        !preferRefresh &&
-        currentVariant != null &&
-        !AccountThrottleAutoSwitchGuard.isTranscodedVariant(currentVariant) &&
-        _autoFallbackStep < 2) {
-      final transcodedIdx =
-          AccountThrottleAutoSwitchGuard.findTranscodedFallbackIndex(
-        _variants,
-        currentIndex: _selectedVariantIndex,
-      );
-      if (transcodedIdx != null) {
-        _autoFallbackStep = 2;
-        _hasAutoSwitchedThrottledStream = true;
-        _throttleGuard.reset();
-        final target = _variants[transcodedIdx];
-        _showHudHint('原画通道触发网盘限流，已自动切换至免限速 ${target.label}');
-        unawaited(
-          _openVariantAt(
-            transcodedIdx,
-            preservePosition: _position.inMilliseconds > 2000,
-            forceBypassProxy: false,
-            isAutoFallback: true,
-          ),
-        );
-        return true;
-      }
-    }
-
     if (_directLinkRefreshGuard.canRefresh(
       error: err,
       isResolvableEpisode: _isResolvableVodEpisode(_currentEpisode),
@@ -2073,49 +2021,18 @@ class _PlayerPageState extends State<PlayerPage> {
     // Stage 1: bypass LocalStreamProxy only on confirmed fatal open/format errors
     // (never silently) so cloud streams stay multi-connection accelerated.
     if (_isProxyAccelerated &&
-        !_retriedDirectWithoutProxy &&
-        _autoFallbackStep == 0) {
+        !_retriedDirectWithoutProxy) {
       _retriedDirectWithoutProxy = true;
-      _autoFallbackStep = 1;
       _showHudHint('代理兼容重试（单路直连）...');
       unawaited(
         _openVariantAt(
           _selectedVariantIndex,
-          preservePosition: false,
+          preservePosition: true,
           forceBypassProxy: true,
           isAutoFallback: true,
         ),
       );
       return true;
-    }
-
-    // Stage 2: switch to next available transcoded/alternate quality variant.
-    if (_autoFallbackStep < 2) {
-      final nextIdx =
-          AccountThrottleAutoSwitchGuard.findTranscodedFallbackIndex(
-                _variants,
-                currentIndex: _selectedVariantIndex,
-              ) ??
-              (_selectedVariantIndex + 1 < _variants.length
-                  ? _selectedVariantIndex + 1
-                  : null);
-      if (nextIdx != null && nextIdx < _variants.length) {
-        _autoFallbackStep = 2;
-        final nextVariant = _variants[nextIdx];
-        final keepProxyForTranscoded = nextVariant.useLocalProxy &&
-            (LocalStreamProxy.isPlaylistUrl(nextVariant.url) ||
-                nextVariant.isTranscoded);
-        _showHudHint('原画格式兼容异常，已自动切换流畅线路');
-        unawaited(
-          _openVariantAt(
-            nextIdx,
-            preservePosition: false,
-            forceBypassProxy: !keepProxyForTranscoded,
-            isAutoFallback: true,
-          ),
-        );
-        return true;
-      }
     }
 
     return _tryAutoSwitchNextVodRoute();
@@ -2132,7 +2049,7 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     final seq = ++_loadSeq;
     final targetPosMs = resumePosMs > 2000 ? resumePosMs : _pendingSeekMs;
-    final preferredLabel = _qualityLabel;
+    final preferredLabel = _variants[_selectedVariantIndex].label;
     _isRefreshingDirectLink = true;
     _cancelNextEpisodeCountdown();
     _streamErrorSelfHeal.clear();
@@ -2157,12 +2074,15 @@ class _PlayerPageState extends State<PlayerPage> {
         StreamVariant(label: stream.qualityLabel.isNotEmpty ? stream.qualityLabel : '直链', url: stream.url, headers: stream.headers, useLocalProxy: stream.useLocalProxy, mirrorUrls: stream.mirrorUrls, isVip: stream.isVip),
       ];
       _externalSubtitles = stream.subtitles;
-      final preferred = variants.indexWhere((v) => v.label == preferredLabel);
+      final previous = _variants[_selectedVariantIndex];
+      final preferred = variants.indexWhere((v) => v.label == preferredLabel &&
+          originalVariant(v) == originalVariant(previous) &&
+          v.isTranscoded == previous.isTranscoded);
+      if (preferred < 0) throw StateError('当前画质已不可用，请手动选择其他线路');
       setState(() {
         _variants = variants;
-        _selectedVariantIndex = preferred >= 0 ? preferred : 0;
+        _selectedVariantIndex = preferred;
         _retriedDirectWithoutProxy = false;
-        _autoFallbackStep = 0;
       });
       await _openVariantAt(_selectedVariantIndex, seq: seq, preservePosition: false, isAutoFallback: true);
     } on PanAuthRequiredException catch (e) {
@@ -2560,8 +2480,8 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _startAirPlay(StreamVariant current) async {
     final first = _castDevice == null;
     final choice = AirPlayVariantSelector.selectForAirPlay(
-      widget.isLiveMode ? [current] : _variants,
-      selectedIndex: widget.isLiveMode ? 0 : _selectedVariantIndex,
+      [current],
+      selectedIndex: 0,
       fileName: widget.isLiveMode ? null : _currentEpisode?.panFileName,
     );
     if (choice.unsupportedMkv) {
@@ -2573,7 +2493,7 @@ class _PlayerPageState extends State<PlayerPage> {
       }
       return;
     }
-    final variant = choice.switched ? choice.variant! : current;
+    final variant = current;
     final mode = DlnaCastService.classifyDeliveryMode(
       streamUrl: variant.url,
       headers: variant.headers,
@@ -2610,12 +2530,7 @@ class _PlayerPageState extends State<PlayerPage> {
           );
         }
         if (starting) {
-          if (choice.switched) {
-            _selectedVariantIndex = choice.index;
-            _qualityLabel = variant.label;
-            _localMediaChanged = true;
-          }
-          _castMessage = choice.switched ? 'AirPlay 已自动切换至 ${variant.label}' : '';
+          _castMessage = '';
           _castMode = mode;
           _showOsd = false;
           _isResolving = false;
@@ -2639,7 +2554,7 @@ class _PlayerPageState extends State<PlayerPage> {
     }
 
     try {
-      final url = await _castUrl(variant, mode, seq: seq, reuseStream: !choice.switched);
+      final url = await _castUrl(variant, mode, seq: seq, reuseStream: true);
       if (!mounted) return;
       if (seq != _loadSeq) {
         if (first) await _finishAirPlay();
@@ -2975,17 +2890,12 @@ class _PlayerPageState extends State<PlayerPage> {
       _selectedVariantIndex = 0;
       _hasReceivedValidPlayback = false;
       _retriedDirectWithoutProxy = false;
-      _autoFallbackStep = 0;
       _bufferedPosition = Duration.zero;
       _bufferingPercent = 0;
       _publishProgress();
       _publishBufferStatus();
-      _resolvingHint = ep.panProvider == 'baidu'
-          ? '正在解析百度网盘 (会员原画 / 1080P 免限速)...'
-          : (ep.isPanLink ? '正在解析 4K 原画直链...' : '正在加载视频流...');
-      _qualityLabel = ep.panProvider == 'baidu'
-          ? '自动'
-          : (ep.isPanLink ? '4K 原画' : '直链');
+      _resolvingHint = ep.isPanLink ? '正在解析网盘原画…' : '正在加载视频流…';
+      _qualityLabel = '解析中';
     });
 
     await _releaseActiveProxy();
@@ -3019,17 +2929,41 @@ class _PlayerPageState extends State<PlayerPage> {
                 isVip: stream.isVip,
               ),
             ];
-      _hasAutoSwitchedThrottledStream = false;
+      _throttleWarningShown = false;
       _externalSubtitles = stream.subtitles;
       _throttleGuard.reset();
 
-      final preferred = (qualityLabel ?? _preferredQualityLabel)
-          .trim()
-          .toLowerCase();
-      final match = preferred.isEmpty
-          ? -1
-          : variants.indexWhere((v) => v.label.trim().toLowerCase() == preferred);
-      final selectedIndex = match < 0 ? 0 : match;
+      final preferred = qualityLabel ?? _preferredQualityLabel;
+      final selectedIndex = preferredVariant(variants, preferred);
+      final selected = variants[selectedIndex];
+      final expected = episodeQuality(_currentSource!, _episodeIndex);
+      if (needsQualityConsent(selected, _preferredQualityLabel, expected)) {
+        final transcode = selected.isTranscoded;
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(transcode ? '原画暂不可用' : '返回画质低于标注'),
+            content: Text('是否使用「${selected.label}」播放？'),
+            actions: [
+              TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(transcode ? '使用转码' : '仍然播放')),
+            ],
+          ),
+        );
+        if (_isDisposing || !mounted || seq != _loadSeq) return;
+        if (accepted != true) {
+          setState(() {
+            _isResolving = false;
+            _variants = variants;
+            _qualityLabel = '未播放';
+            _errorMessage = transcode
+                ? '未播放转码资源，可重试原画或手动换源'
+                : '未播放低画质资源，请重试或手动换源';
+            _showOsd = true;
+          });
+          return;
+        }
+      }
       setState(() {
         _variants = variants;
         _selectedVariantIndex = selectedIndex;
@@ -3090,7 +3024,6 @@ class _PlayerPageState extends State<PlayerPage> {
 
     if (!isAutoFallback) {
       _retriedDirectWithoutProxy = false;
-      _autoFallbackStep = 0;
     }
     _hasReceivedValidPlayback = false;
     _nativeEdrFailed = false;
@@ -3468,12 +3401,18 @@ class _PlayerPageState extends State<PlayerPage> {
     if (widget.isLiveMode || widget.testDisableAutoRouteFailover) return false;
     final vod = widget.vod;
     if (vod == null || vod.playSources.length < 2) return false;
+    final current = _currentSource;
+    if (current == null || _currentEpisode == null) return false;
+    final quality = episodeQuality(current, _episodeIndex);
     final next = _vodRouteFailover.nextUntriedRoute(
       totalRoutes: vod.playSources.length,
       currentRouteIndex: _routeIndex,
-      isEligible: (i) => vod.playSources[i].episodes.isNotEmpty &&
-          (_currentSource!.episodes.isEmpty || correspondingEpisode(
-              _currentSource!, _episodeIndex, vod.playSources[i]) != null),
+      isEligible: (i) {
+        final route = vod.playSources[i];
+        final index = correspondingEpisode(current, _episodeIndex, route);
+        if (index == null || _currentEpisode!.isPanLink != route.episodes[index].isPanLink) return false;
+        return sameTier(quality, episodeQuality(route, index));
+      },
     );
     if (next == null) return false;
     _switchVodRoute(next, isAutoFailover: true, overrideKeepPosMs: keepPosMs);
@@ -4738,14 +4677,30 @@ class _PlayerPageState extends State<PlayerPage> {
   bool get _canSwitchQualityOrRoute {
     if (widget.isLiveMode) return false;
     final routeCount = widget.vod?.playSources.length ?? 0;
-    return _variants.length > 1 || routeCount > 1;
+    return _variants.isNotEmpty || routeCount > 1;
   }
 
   Future<void> _showQualityAndRouteSheet() async {
     if (!_canSwitchQualityOrRoute || _isModalSheetOpen) return;
     final routes = widget.vod?.playSources ?? const <PlaySource>[];
     final variants = _variants;
-    final hasVariants = variants.length > 1;
+    final hasVariants = variants.isNotEmpty;
+    final ep = _currentEpisode;
+    final file = ep == null ? MediaQuality.parse('') : fileQuality(ep);
+    final rate = MediaQuality.estimatedMbps(ep?.panFileSizeBytes, _duration);
+    final speed = _proxySpeedBps * 8 / 1000000;
+    final state = _isNativeEdrActive || _castDevice != null ? null : _player?.state;
+    final info = [
+      if (state?.width != null && state?.height != null)
+        '实际播放 ${state!.width} × ${state.height}',
+      if (file.label.isNotEmpty) '文件标注 · ${file.label}',
+      if (rate != null && variants.isNotEmpty && originalVariant(variants[_selectedVariantIndex]))
+        '原文件估算均码率 ${rate.toStringAsFixed(1)} Mbps',
+      if (speed > 0) '当前下载 ${speed.toStringAsFixed(1)} Mbps',
+      if (rate != null && speed > 0 && variants.isNotEmpty &&
+          originalVariant(variants[_selectedVariantIndex]))
+        '瞬时下载速度约为平均码率的 ${(speed / rate).toStringAsFixed(1)} 倍',
+    ];
     final safeRouteIndex = routes.isEmpty
         ? 0
         : _routeIndex.clamp(0, routes.length - 1);
@@ -4773,10 +4728,12 @@ class _PlayerPageState extends State<PlayerPage> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
+                    for (final line in info)
+                      Text(line, style: const TextStyle(color: CupoColors.textSecondary)),
                     if (hasVariants) ...[
                       const SizedBox(height: 14),
                       const Text(
-                        '清晰度（支持 8 路原画 / CDN 流畅秒切）',
+                        '清晰度 · 原画优先，转码需手动选择',
                         style: TextStyle(
                           color: CupoColors.textSecondary,
                           fontSize: 12.5,
@@ -4807,7 +4764,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                 }
                                 _preferredQualityLabel = variants[i].label;
                                 unawaited(_persistWatchProgress());
-                                if (i == _selectedVariantIndex) return;
+                                if (i == _selectedVariantIndex && _errorMessage.isEmpty) return;
                                 unawaited(
                                   _openVariantAt(i, preservePosition: true),
                                 );
@@ -5473,7 +5430,8 @@ class _PlayerPageState extends State<PlayerPage> {
     final hasBackupLiveLines = (_currentLiveChannel?.urls.length ?? 0) > 1;
     final hasLiveDrawer = widget.liveGroups.isNotEmpty;
     final showCloudBind = _needsCloudAuth && widget.onOpenCloudSettings != null;
-    final hasVodSwitchRoute = _canSwitchQualityOrRoute;
+    final hasVodSwitchRoute = !widget.isLiveMode &&
+        (_variants.length > 1 || (widget.vod?.playSources.length ?? 0) > 1);
     final hasVodEpisodes = (_currentSource?.episodes.length ?? 0) > 1;
     final hasMenuDrawer =
         widget.isLiveMode ? hasLiveDrawer : (hasVodSwitchRoute || hasVodEpisodes);

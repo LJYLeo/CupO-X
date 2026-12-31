@@ -141,7 +141,7 @@ void main() {
 
       await tester.tap(find.text('S01E01'));
       await tester.pumpAndSettle();
-      expect(events, ['1', 'open Pilot 1080p']);
+      expect(events, ['1', 'open Pilot 4K']);
       expect(find.byType(PlayerPage), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('player_osd_drawer_btn')));
@@ -156,7 +156,7 @@ void main() {
       expect(find.byType(PlayerPage), findsOneWidget);
       expect(events, [
         '1',
-        'open Pilot 1080p',
+        'open Pilot 4K',
         'close',
         '2',
         'open Episode Two 4K',
@@ -167,7 +167,13 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('S01E02 · 片源'), findsOneWidget);
-      expect(find.text('Fixture.S01E02.1080p.mkv'), findsOneWidget);
+      expect(find.textContaining('Fixture.S01E02.1080p.mkv'), findsOneWidget);
+      await tester.tap(find.text('仅 4K 及以上 (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Episode Two 1080p'), findsNothing);
+      expect(find.text('Episode Two 4K'), findsOneWidget);
+      await tester.tap(find.text('显示全部'));
+      await tester.pumpAndSettle();
       PlayerPage.debugPlayback(
         tester.state(find.byType(PlayerPage)),
         position: const Duration(minutes: 25, seconds: 36),
@@ -179,7 +185,7 @@ void main() {
       expect(player.initialPositionMs, 1536000);
       expect(events, [
         '1',
-        'open Pilot 1080p',
+        'open Pilot 4K',
         'close',
         '2',
         'open Episode Two 4K',

@@ -3,42 +3,49 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test(
-    'ranks trackers and advertised seeders only within known resolutions',
-    () async {
-      final streams = [
-        _stream(1, title: 'Film 1080p', name: 'Torrentio 👤 99'),
-        _stream(2, title: 'Unclassified release'),
-        _stream(3, title: 'Film 720p 👤 300', tracker: true),
-        _stream(4, title: 'Film 1080p 👥 5', tracker: true),
-        _stream(5, title: 'Film 4K'),
-        _stream(6, title: 'Film 👤 5', name: 'Torrentio 1080p', tracker: true),
-        _stream(7, title: 'Film 1080p 👤 25', tracker: true),
-      ];
-      final dio = _fixtureDio(streams);
-      addTearDown(() => dio.close(force: true));
+  test('file resolution takes precedence over a conflicting release title', () {
+    const source = TorrentSource(
+      hash: 'id',
+      label: 'Film 4K',
+      fileName: 'Film.1080p.mkv',
+      resolution: 2160,
+      magnet: 'magnet:',
+    );
+    expect(source.quality.height, 1080);
+  });
+  test('prefers 4K, then trackers and seeders within the same tier', () async {
+    final streams = [
+      _stream(1, title: 'Film 1080p', name: 'Torrentio 👤 99'),
+      _stream(2, title: 'Unclassified release'),
+      _stream(3, title: 'Film 720p 👤 300', tracker: true),
+      _stream(4, title: 'Film 1080p 👥 5', tracker: true),
+      _stream(5, title: 'Film 4K'),
+      _stream(6, title: 'Film 👤 5', name: 'Torrentio 1080p', tracker: true),
+      _stream(7, title: 'Film 1080p 👤 25', tracker: true),
+    ];
+    final dio = _fixtureDio(streams);
+    addTearDown(() => dio.close(force: true));
 
-      final sources = await TorrentioService(dio: dio).streams('tt1234567');
+    final sources = await TorrentioService(dio: dio).streams('tt1234567');
 
-      expect(sources, hasLength(streams.length));
-      expect(sources.first.playbackMagnet, sources.first.magnet);
-      expect(sources.last.playbackMagnet, contains('&tr='));
-      final custom = await TorrentioService(dio: dio).streams(
-        'tt1234567',
-        manifest: 'https://torrentio.strem.fun/custom/manifest.json',
-      );
-      expect(custom.last.playbackMagnet, custom.last.magnet);
-      expect(sources.map((source) => source.hash), [
-        _hash(7), // Same-resolution source with the most seeders and a tracker.
-        _hash(2), // Unknown resolution stays in its original position.
-        _hash(3), // 720p remains in its original resolution slot.
-        _hash(4), // Equal-ranked 1080p entries retain parser order.
-        _hash(5), // 4K remains in its original resolution slot.
-        _hash(6),
-        _hash(1), // A 1080p source without a tracker ranks last in its group.
-      ]);
-    },
-  );
+    expect(sources, hasLength(streams.length));
+    expect(sources[1].playbackMagnet, sources[1].magnet);
+    expect(sources.last.playbackMagnet, contains('&tr='));
+    final custom = await TorrentioService(dio: dio).streams(
+      'tt1234567',
+      manifest: 'https://torrentio.strem.fun/custom/manifest.json',
+    );
+    expect(custom.last.playbackMagnet, custom.last.magnet);
+    expect(sources.map((source) => source.hash), [
+      _hash(5), // 4K ahead of faster lower-resolution candidates.
+      _hash(7),
+      _hash(4),
+      _hash(6),
+      _hash(1),
+      _hash(3),
+      _hash(2), // Unknown resolution remains selectable.
+    ]);
+  });
 }
 
 Dio _fixtureDio(List<Map<String, dynamic>> streams) {

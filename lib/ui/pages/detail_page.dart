@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/cloud/pan_resolver.dart';
 import '../../core/player/route_probe.dart';
+import '../../core/player/quality_policy.dart';
+import '../../core/player/media_quality.dart';
 import '../../core/sources/direct_routes.dart';
 import '../../core/models/media_meta.dart';
 import '../../core/models/playback_models.dart';
@@ -13,6 +15,7 @@ import '../../core/sources/cinemeta_service.dart';
 import '../../core/sources/source_manager.dart';
 import '../../core/sources/subscription_match.dart';
 import '../../core/utils/episode_hint.dart';
+import '../../core/utils/media_type.dart';
 import '../../core/utils/title_cleaner.dart';
 import '../theme/cupo_theme.dart';
 import '../widgets/cinema_backdrop.dart';
@@ -317,7 +320,9 @@ class EpisodeRouteLabels {
     if (videoIndices.every((i) => codes[i] != null)) {
       videoIndices.sort((a, b) {
         final order = TitleCleaner.naturalEpisodeCompare(codes[a]!, codes[b]!);
-        return order == 0 ? a.compareTo(b) : order;
+        if (order != 0) return order;
+        final quality = episodeQuality(source, b).rank.compareTo(episodeQuality(source, a).rank);
+        return quality == 0 ? a.compareTo(b) : quality;
       });
     }
     final counts = <String, int>{};
@@ -403,6 +408,37 @@ class _DetailPageState extends State<DetailPage> {
   late VodItem _vod;
   RouteProbe? _probe;
   Map<int, Duration> _latencies = const {};
+  Map<int, double> _speeds = const {};
+  int? _recommended;
+  PlaySource? _filteredRoute;
+  final _movie = Expando<bool>();
+  final _movieOrder = Expando<List<int>>();
+
+
+  List<int> _visibleVideos(PlaySource source) {
+    final indices = EpisodeRouteLabels(source, defaultSeason: _defaultSeason).videoIndices;
+    final movie = _movie[_routeVod] ??= isSeriesVod(_routeVod) == false;
+    final ordered = movie ? (_movieOrder[source] ??= indices.toList()..sort((a, b) {
+      final order = episodeQuality(source, b).rank.compareTo(episodeQuality(source, a).rank);
+      return order == 0 ? a.compareTo(b) : order;
+    })) : indices;
+    if (_filteredRoute != source) return ordered;
+    return ordered.where((i) => episodeQuality(source, i).height >= 2160).toList();
+  }
+
+  // Keep storage indices stable even when the displayed order changes.
+  List<int> _rankedRoutes(List<PlaySource> routes) {
+    final indices = routes.asMap().keys.toList();
+    final ranks = routes.map((route) {
+      final first = _visibleVideos(route).firstOrNull;
+      return first == null ? 0 : episodeQuality(route, first).rank;
+    }).toList();
+    indices.sort((a, b) {
+      final rank = ranks[b].compareTo(ranks[a]);
+      return rank != 0 ? rank : a.compareTo(b);
+    });
+    return indices;
+  }
 
   @override
   void dispose() {
@@ -416,16 +452,21 @@ class _DetailPageState extends State<DetailPage> {
     if (_probe != null || routes.isEmpty) return;
     final originalIndex = _selectedRouteIndex;
     final current = routes[originalIndex];
+    final first = _visibleVideos(current).firstOrNull ?? 0;
     final episode = _history?.routeIndex == _selectedRouteIndex
-        ? (matchEpisode(_history!.episodeName, current) ?? 0) : 0;
+        ? (matchEpisode(_history!.episodeName, current) ?? first) : first;
     final urls = <int, Uri>{};
-    for (final i in [_selectedRouteIndex, ...routes.asMap().keys]) {
+    final qualities = <int, MediaQuality>{};
+    for (final i in [_selectedRouteIndex, ..._rankedRoutes(routes)]) {
       if (urls.length >= 6) break;
       final route = routes[i];
       if (!directRoute(route)) continue;
       final index = i == _selectedRouteIndex ? episode
           : correspondingEpisode(current, episode, route);
-      if (index != null) urls[i] = Uri.parse(route.episodes[index].url);
+      if (index != null && index < route.episodes.length) {
+        urls[i] = Uri.parse(route.episodes[index].url);
+        qualities[i] = episodeQuality(route, index);
+      }
     }
     final probe = RouteProbe();
     setState(() => _probe = probe);
@@ -438,19 +479,15 @@ class _DetailPageState extends State<DetailPage> {
         originalIndex != _selectedRouteIndex) {
       return;
     }
-    final best = results.entries.isEmpty ? null : results.entries.reduce(
-        (a, b) => a.value <= b.value ? a : b).key;
+    final best = recommendRoute(results, probe.speedsMbps, qualities);
     setState(() {
       _latencies = results;
-      if (best != null && _history == null && episode == 0 &&
-          correspondingEpisode(current, 0, routes[best]) == 0) {
-        _selectedRouteIndex = best;
-        _selectedChunkIndex = 0;
-      }
+      _speeds = probe.speedsMbps;
+      _recommended = best;
     });
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
-      best == null ? '未测到可用直连，仍可手动播放' :
-      '响应最快：${routes[best].name} · ${results[best]!.inMilliseconds} ms',
+      best == null ? '未取得媒体测速样本，仍可手动播放' :
+      '测速推荐：${routes[best].name} · 已保留当前线路',
     )));
   }
 
@@ -497,6 +534,13 @@ class _DetailPageState extends State<DetailPage> {
           routeIndex: resume.route, episodeIndex: resume.episode);
       _selectedRouteIndex = resume?.route ?? 0;
     }
+    if (_history == null && _routeVod.playSources.isNotEmpty) {
+      final routes = _routeVod.playSources;
+      _selectedRouteIndex = _rankedRoutes(routes).firstWhere(
+        (i) => routes[i].episodes.isNotEmpty && !_routeNeedsCloudBinding(routes[i]),
+        orElse: () => 0,
+      );
+    }
   }
 
   Future<void> _chooseSubscription(VodItem hit) async {
@@ -527,6 +571,8 @@ class _DetailPageState extends State<DetailPage> {
         _selectedChunkIndex = 0;
         _reversedOrder = false;
         _latencies = const {};
+        _speeds = const {};
+        _recommended = null;
         _refreshLocalState();
       });
     } catch (_) {
@@ -692,7 +738,7 @@ class _DetailPageState extends State<DetailPage> {
             initialRouteIndex: routeIndex,
             initialEpisodeIndex: videoIndex,
             initialPositionMs: positionMs,
-            initialQualityLabel: _history?.qualityLabel ?? '',
+            initialQualityLabel: _history?.routeIndex == routeIndex ? _history!.qualityLabel : '',
             onOpenCloudSettings: () {
               Navigator.of(context).maybePop();
               widget.onOpenCloudSettings?.call();
@@ -758,7 +804,7 @@ class _DetailPageState extends State<DetailPage> {
     final bound = !_routeNeedsCloudBinding(source);
     final bindTag = bound ? '已绑定' : '未绑·点此扫码';
     if (pan == PanProvider.baidu) {
-      return '百度网盘 ($summary) · $bindTag · 自动: SVIP原画/普通1080P';
+      return '百度网盘 ($summary) · $bindTag · 原画优先';
     }
     return '${pan.displayName} ($summary) · $bindTag';
   }
@@ -767,13 +813,13 @@ class _DetailPageState extends State<DetailPage> {
     final pan = _detectSourcePanProvider(source);
     return switch (pan) {
       PanProvider.baidu =>
-        '该线路为百度网盘资源（自动适配 SVIP 原画 / 普通 1080P 免限速），扫码或粘贴 Cookie 绑定后即可秒播。',
+        '该线路为百度网盘资源（优先原画，转码需确认），扫码或粘贴 Cookie 绑定后可尝试播放。',
       PanProvider.quark =>
-        '该线路为夸克网盘 4K 原画资源，扫码登录或粘贴 Cookie 后即可免转码秒播。',
+        '该线路为夸克网盘原画资源，扫码登录或粘贴 Cookie 后可尝试原画播放。',
       PanProvider.uc =>
-        '该线路为 UC 网盘 4K 原画资源，绑定 UC Cookie 后即可免转码秒播。',
+        '该线路为 UC 网盘原画资源，绑定 UC Cookie 后可尝试原画播放。',
       null =>
-        '该线路为 4K 原画网盘资源，绑定夸克 / UC / 百度账号后即可免转码秒播。',
+        '该线路为网盘原画资源，绑定夸克 / UC / 百度账号后可尝试原画播放。',
     };
   }
 
@@ -1107,7 +1153,7 @@ class _DetailPageState extends State<DetailPage> {
     final route = _routeVod.playSources.elementAtOrNull(_selectedRouteIndex);
     final videos = route == null
         ? const <int>[]
-        : EpisodeRouteLabels(route, defaultSeason: _defaultSeason).videoIndices;
+        : _visibleVideos(route);
     final firstVideo = videos.firstOrNull;
     final hasResume = _history != null &&
         _history!.routeIndex == _selectedRouteIndex &&
@@ -1280,11 +1326,15 @@ class _DetailPageState extends State<DetailPage> {
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(
                     children: [
-                      for (var i = 0; i < routes.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 10),
+                      for (final (position, i) in _rankedRoutes(routes).indexed) ...[
+                        if (position > 0) const SizedBox(width: 10),
                         CupoFocusPill(
                           key: ValueKey('detail_route_$i'),
-                          label: _buildRoutePillLabel(routes[i]) +
+                          label: (i == _recommended ? '★ ' : '') +
+                              _buildRoutePillLabel(routes[i]) +
+                              (_speeds.containsKey(i)
+                                  ? ' · ${_speeds[i]!.toStringAsFixed(1)} Mbps'
+                                  : '') +
                               (_latencies.containsKey(i)
                                   ? ' · ${_latencies[i]!.inMilliseconds} ms'
                                   : ''),
@@ -1457,7 +1507,11 @@ class _DetailPageState extends State<DetailPage> {
       activeSource,
       defaultSeason: _defaultSeason,
     );
-    final total = routeLabels.videoIndices.length;
+    final indices = _visibleVideos(activeSource);
+    final total = indices.length;
+    final has4K = routeLabels.videoIndices.any(
+      (i) => episodeQuality(activeSource, i).height >= 2160,
+    );
     final useChunks = total > 24;
     final chunkCount = useChunks ? (total / _pageChunkSize).ceil() : 1;
     final safeChunk = _selectedChunkIndex.clamp(0, chunkCount - 1);
@@ -1521,6 +1575,20 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ],
 
+        if (has4K) ...[
+          const SizedBox(height: 12),
+          Wrap(spacing: 10, children: [
+            for (final only4K in [false, true])
+              CupoFocusPill(
+                label: only4K ? '仅 4K 及以上' : '全部画质',
+                selected: (_filteredRoute == activeSource) == only4K,
+                onSelect: () => setState(() {
+                  _filteredRoute = only4K ? activeSource : null;
+                  _selectedChunkIndex = 0;
+                }),
+              ),
+          ]),
+        ],
         if (useChunks) ...[
           const SizedBox(height: 14),
           SingleChildScrollView(
@@ -1563,23 +1631,26 @@ class _DetailPageState extends State<DetailPage> {
               isLongTitleMode: routeLabels.hasLongNames,
               shortTileHeight: activeSource.episodes.any(
                 (episode) => episode.isExpandedPanFile &&
-                    episode.panFileSizeBytes > 0,
+                    (episode.panFileSizeBytes > 0 || episode.panFileName.isNotEmpty),
               )
                   ? 54
                   : EpisodePickerHelper.minTileHeight,
               itemBuilder: (_, idx, layout) {
                 final originalIndex =
-                    routeLabels.originalIndex(start + idx, _reversedOrder);
+                    indices[_reversedOrder ? total - 1 - start - idx : start + idx];
                 final isResumedEp = _history != null &&
                     _history!.routeIndex == _selectedRouteIndex &&
                     _history!.episodeIndex == originalIndex;
                 final episode = activeSource.episodes[originalIndex];
                 final fullName = EpisodePickerHelper.fullTitle(episode);
                 final displayLabel = routeLabels.labels[originalIndex];
-                final fileSize = episode.isExpandedPanFile &&
-                        episode.panFileSizeBytes > 0
-                    ? formatBytes(episode.panFileSizeBytes)
-                    : null;
+                final file = episode.isExpandedPanFile
+                    ? fileQuality(episode).label : '';
+                final fileSize = [
+                  if (episode.isExpandedPanFile && episode.panFileSizeBytes > 0)
+                    formatBytes(episode.panFileSizeBytes),
+                  if (file.isNotEmpty) '标注 $file',
+                ].join(' · ');
 
                 return EpisodeInteractiveTile(
                   key: ValueKey('detail_episode_tile_$originalIndex'),
@@ -1668,7 +1739,7 @@ class _DetailPageState extends State<DetailPage> {
                                       : FontWeight.w500,
                                 ),
                               ),
-                              if (fileSize != null)
+                              if (fileSize.isNotEmpty)
                                 Text(
                                   fileSize,
                                   maxLines: 1,

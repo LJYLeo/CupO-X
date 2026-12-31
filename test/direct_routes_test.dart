@@ -72,7 +72,10 @@ void main() {
       count++;
       active++;
       if (active > peak) peak = active;
-      expect(req.headers.value('range'), 'bytes=0-4095');
+      expect(
+        req.headers.value('range'),
+        req.uri.path == '/file.ts' ? 'bytes=0-65535' : 'bytes=0-4095',
+      );
       await Future<void>.delayed(const Duration(milliseconds: 15));
       req.response.write(
         req.uri.path == '/0'
@@ -88,7 +91,7 @@ void main() {
         i: Uri.parse('http://127.0.0.1:${server.port}/$i'),
     };
     final results = await probe.run(urls);
-    expect(count, 6);
+    expect(count, 11); // Six manifests and the five valid first segments.
     expect(peak, lessThanOrEqualTo(2));
     expect(results.keys, unorderedEquals([1, 2, 3, 4, 5]));
     probe.close();

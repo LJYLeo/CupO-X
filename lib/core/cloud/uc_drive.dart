@@ -1049,7 +1049,7 @@ class UcDriveEngine {
               url: downloadUrl,
               headers: playbackHeadersFor(mergedCookie),
               title: title,
-              qualityLabel: '4K 原画',
+              qualityLabel: '原画',
             );
           }
         }

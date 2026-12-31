@@ -296,13 +296,11 @@ class QuarkDriveEngine {
       resolveVipMemberStatus(data, now: now) == true;
 
   /// Pure dual-channel stream builder for Quark & UC Drive:
-  /// - Always places lossless `4K 原画` at index 0 for VIP, unconfirmed, AND
+  /// - Always places lossless `原画` at index 0 for VIP, unconfirmed, AND
   ///   confirmed non-VIP accounts so non-VIP users enjoy PG's `32/16 × 64 KB`
   ///   micro-chunk original-quality playback by default.
   /// - Keeps all `v2/play` / `v2/play/project` rate-limit-free transcoded
-  ///   variants behind index 0 (`isTranscoded: true`) so
-  ///   [AccountThrottleAutoSwitchGuard] seamlessly falls back if an account hits
-  ///   a hard UID global speed wall (>= 6s cumulative throttling / HTTP 429).
+  ///   variants behind index 0 for explicit manual selection.
   static PlayableStream buildDualChannelStream({
     required String title,
     required bool? isVip,
@@ -324,7 +322,7 @@ class QuarkDriveEngine {
 
     if (direct != null) {
       final origLabel =
-          direct.qualityLabel.isNotEmpty ? direct.qualityLabel : '4K 原画';
+          direct.qualityLabel.isNotEmpty ? direct.qualityLabel : '原画';
       final variants = <StreamVariant>[
         StreamVariant(
           label: origLabel,
@@ -1563,7 +1561,7 @@ class QuarkDriveEngine {
             url: downloadUrl,
             headers: playbackHeadersFor(mergedCookie),
             title: title,
-            qualityLabel: '4K 原画',
+            qualityLabel: '原画',
           );
         }
       }
